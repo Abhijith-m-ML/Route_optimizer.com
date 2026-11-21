@@ -15,6 +15,7 @@ import {
 import type { SelectedStop, TravelMode, TripCollection } from '../types';
 import { createTripCollectionShare, revokeTripShare } from '../services/tripService';
 import { useAuth } from '../context/AuthContext';
+import { trackTripShared } from '../services/analyticsService';
 
 interface ShareDialogProps {
   isOpen: boolean;
@@ -122,10 +123,12 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
       try {
         await navigator.clipboard.writeText(shareUrl);
         setCopied(true);
+        trackTripShared('copy_link');
         setTimeout(() => setCopied(false), 3000);
       } catch {
         // Fallback
         setCopied(true);
+        trackTripShared('copy_link');
         setTimeout(() => setCopied(false), 3000);
       }
     }
@@ -140,6 +143,7 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
           text: `Explore this travel route on Route Optimizer: ${currentTrip?.name || tripTitle}`,
           url: shareUrl,
         });
+        trackTripShared('native_share');
       } catch (err: any) {
         if (err.name !== 'AbortError') {
           handleCopyExistingUrl();

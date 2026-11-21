@@ -8,8 +8,7 @@ import {
   X, 
   ChevronRight, 
   ChevronLeft, 
-  CheckCircle2,
-  Compass
+  CheckCircle2
 } from 'lucide-react';
 
 interface OnboardingModalProps {
@@ -140,9 +139,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         {/* Header Bar */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-600 to-cyan-400 p-0.5 flex items-center justify-center shadow-sm">
-              <Compass className="w-4 h-4 text-white" />
-            </div>
+            <img
+              src="/logo.png"
+              alt="Vazhikatti"
+              className="w-7 h-7 rounded-lg object-contain shadow-sm flex-shrink-0"
+            />
             <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
               Welcome to Vazhikatti
             </span>

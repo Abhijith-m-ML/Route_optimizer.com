@@ -17,6 +17,7 @@ import {
   type PlacesSearchError
 } from '../../services/placesService';
 import type { Destination, PlaceSuggestion } from '../../types';
+import { trackPlaceSearch } from '../../services/analyticsService';
 
 interface SearchBoxProps {
   onAddStop: (destination: Destination) => void;
@@ -94,6 +95,7 @@ export const SearchBox: React.FC<SearchBoxProps> = ({
         setHasSearched(true);
         setIsApiNotEnabled(false);
         setIsOpen(true);
+        trackPlaceSearch({ resultCount: results.length, source: 'sidebar', state: selectedState });
       } catch (err: unknown) {
         console.warn('[RouteWise Places Search] Error:', err);
         const placesErr = err as PlacesSearchError;

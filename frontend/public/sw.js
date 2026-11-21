@@ -3,7 +3,7 @@
  * Progressive Web App offline caching & shell lifecycle manager
  */
 
-const CACHE_VERSION = 'vazhikatti-v1.1.0';
+const CACHE_VERSION = 'vazhikatti-v1.2.0';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const ASSET_CACHE = `${CACHE_VERSION}-assets`;
 const IMAGE_CACHE = `${CACHE_VERSION}-images`;
@@ -14,10 +14,16 @@ const PRECACHE_MANIFEST = [
   '/index.html',
   '/manifest.webmanifest',
   '/manifest.json',
+  '/logo.png',
+  '/logo-192.png',
+  '/logo-512.png',
+  '/logo-maskable.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/maskable-icon-512x512.png',
   '/apple-touch-icon.png',
+  '/favicon.png',
+  '/favicon.ico',
   '/favicon.svg',
   '/favicon-32x32.png',
   '/favicon-16x16.png'
@@ -51,6 +57,15 @@ function isNonCacheable(url) {
 
   // 4. Render production backend endpoints
   if (hostname.includes('onrender.com')) return true;
+
+  // 5. Vercel Web Analytics & Insights endpoints
+  if (
+    pathname.startsWith('/_vercel/') ||
+    hostname.includes('vercel-insights.com') ||
+    hostname.includes('vercel-scripts.com')
+  ) {
+    return true;
+  }
 
   return false;
 }

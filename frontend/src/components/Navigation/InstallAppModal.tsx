@@ -6,7 +6,6 @@ import {
   Share, 
   PlusSquare, 
   CheckCircle2, 
-  Compass, 
   Laptop
 } from 'lucide-react';
 import { usePWA } from '../../context/PWAContext';
@@ -52,11 +51,11 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({ isOpen, onClos
           }`}
         >
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 p-0.5 shadow-md shadow-indigo-600/30 flex-shrink-0">
-              <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-                <Compass className="w-5 h-5 text-cyan-400" />
-              </div>
-            </div>
+            <img
+              src="/logo.png"
+              alt="Vazhikatti"
+              className="w-9 h-9 rounded-xl object-contain shadow-md flex-shrink-0"
+            />
             <div>
               <h2 className="text-base font-bold tracking-tight">Install Vazhikatti</h2>
               <p className="text-[11px] text-slate-400">Direct install for Android, iOS & Desktop</p>
@@ -86,9 +85,9 @@ export const InstallAppModal: React.FC<InstallAppModalProps> = ({ isOpen, onClos
             }`}
           >
             <img
-              src="/pwa-192x192.png"
+              src="/logo-192.png"
               alt="Vazhikatti Icon"
-              className="w-14 h-14 rounded-2xl shadow-lg border border-indigo-500/30 flex-shrink-0 bg-slate-950"
+              className="w-14 h-14 rounded-2xl shadow-lg border border-indigo-500/30 flex-shrink-0 object-contain"
             />
             <div className="min-w-0 flex-1">
               <h3 className="font-extrabold text-sm sm:text-base leading-snug truncate">

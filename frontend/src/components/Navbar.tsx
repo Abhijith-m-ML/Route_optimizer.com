@@ -140,17 +140,31 @@ export const Navbar: React.FC<NavbarProps> = ({
             <Menu className="w-4 h-4 text-indigo-400" />
           </button>
 
+          {/* Mobile Brand Logo (Visible on Mobile) */}
+          <Link
+            to="/dashboard"
+            className="sm:hidden flex items-center space-x-2 flex-shrink-0 group cursor-pointer"
+            aria-label="Vazhikatti Dashboard"
+          >
+            <img
+              src="/logo.png"
+              alt="Vazhikatti Logo"
+              className="w-7 h-7 rounded-lg object-contain shadow-sm flex-shrink-0"
+            />
+            <span className="font-extrabold text-sm tracking-tight text-white">Vazhikatti</span>
+          </Link>
+
           {/* Desktop & Tablet Brand Logo & Title (Hidden on Mobile) */}
           <Link
             to="/dashboard"
             className="hidden sm:flex items-center space-x-2 sm:space-x-2.5 flex-shrink-0 group cursor-pointer"
             aria-label="Vazhikatti Dashboard"
           >
-            <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 p-0.5 shadow-lg shadow-indigo-500/20 group-hover:shadow-indigo-500/40 transition-all duration-300 flex-shrink-0">
-              <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-                <Compass className="w-4 h-4 sm:w-5 sm:h-5 text-cyan-400 animate-[spin_20s_linear_infinite]" />
-              </div>
-            </div>
+            <img
+              src="/logo.png"
+              alt="Vazhikatti Logo"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl object-contain shadow-md shadow-indigo-950/40 group-hover:scale-105 transition-transform duration-300 flex-shrink-0"
+            />
             <div>
               <div className="flex items-center space-x-1.5">
                 <span className="font-extrabold text-base sm:text-lg tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent whitespace-nowrap">
@@ -465,11 +479,11 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Drawer Header with Logo & Brand */}
             <div className="p-4 border-b border-slate-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 p-0.5 shadow-md">
-                  <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-                    <Compass className="w-4 h-4 text-cyan-400 animate-[spin_20s_linear_infinite]" />
-                  </div>
-                </div>
+                <img
+                  src="/logo.png"
+                  alt="Vazhikatti Logo"
+                  className="w-8 h-8 rounded-xl object-contain shadow-md flex-shrink-0"
+                />
                 <div>
                   <div className="flex items-center gap-1.5">
                     <h3 className="font-extrabold text-sm text-white tracking-tight">Vazhikatti</h3>

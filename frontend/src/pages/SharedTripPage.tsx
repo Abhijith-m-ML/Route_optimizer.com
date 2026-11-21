@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { fetchSharedTrip } from '../services/tripService';
 import type { SharedTripData } from '../types';
-import { Loader2, Copy, Check } from 'lucide-react';
+import { Copy, Check } from 'lucide-react';
 
 export const SharedTripPage: React.FC = () => {
   const { shareId } = useParams<{ shareId: string }>();
@@ -119,9 +119,11 @@ export const SharedTripPage: React.FC = () => {
   if (loading) {
     return (
       <div className="min-h-[100dvh] bg-black flex flex-col items-center justify-center text-slate-100 p-4 pt-safe pb-safe pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))]">
-        <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center mb-4 shadow-xl">
-          <Loader2 className="w-6 h-6 text-[#05df72] animate-spin" />
-        </div>
+        <img
+          src="/logo.png"
+          alt="Vazhikatti"
+          className="w-12 h-12 rounded-2xl object-contain mb-4 shadow-xl shadow-indigo-950/60 animate-pulse"
+        />
         <span className="text-xl font-bold text-white tracking-tight">vazhikatti</span>
         <p className="text-xs text-zinc-500 mt-2 font-medium">Loading invitation...</p>
       </div>
@@ -134,9 +136,12 @@ export const SharedTripPage: React.FC = () => {
         <div className="w-full max-w-[620px] bg-black border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative flex flex-col my-auto">
           {/* Header */}
           <div className="flex items-center justify-between mb-6 sm:mb-8">
-            <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
-              vazhikatti
-            </span>
+            <div className="flex items-center gap-2.5">
+              <img src="/logo.png" alt="Vazhikatti" className="w-7 h-7 rounded-lg object-contain shadow-sm" />
+              <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
+                vazhikatti
+              </span>
+            </div>
             <span className={`inline-flex items-center px-3.5 py-1 sm:px-4 sm:py-1 rounded-full text-[11px] sm:text-xs font-bold tracking-wider uppercase border ${
               isRevoked
                 ? 'text-amber-400 bg-amber-950/60 border-amber-500/30'
@@ -187,9 +192,12 @@ export const SharedTripPage: React.FC = () => {
         
         {/* Header */}
         <div className="flex items-center justify-between mb-6 sm:mb-8">
-          <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
-            vazhikatti
-          </span>
+          <div className="flex items-center gap-2.5">
+            <img src="/logo.png" alt="Vazhikatti" className="w-7 h-7 rounded-lg object-contain shadow-sm" />
+            <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
+              vazhikatti
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             <button
               onClick={handleCopyLink}

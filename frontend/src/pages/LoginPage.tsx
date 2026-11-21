@@ -3,8 +3,8 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { saveDemoUser, verifyBackendSession, wakeUpBackend, type AuthUser } from '../services/authService';
 import { loadGoogleIdentityServices } from '../services/googleAuth';
+import { trackUserLogin } from '../services/analyticsService';
 import { 
-  Compass, 
   User, 
   Lock, 
   Eye, 
@@ -109,6 +109,7 @@ export const LoginPage: React.FC = () => {
 
     try {
       await login(identifier.trim(), password, rememberMe);
+      trackUserLogin('credentials');
       navigate(from, { replace: true });
     } catch (err) {
       const msg = formatAuthError(err);
@@ -125,6 +126,7 @@ export const LoginPage: React.FC = () => {
 
     try {
       await loginWithGoogle();
+      trackUserLogin('google');
       navigate(from, { replace: true });
     } catch (err) {
       const msg = formatAuthError(err);
@@ -142,12 +144,12 @@ export const LoginPage: React.FC = () => {
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center">
-          <Link to="/" className="flex items-center space-x-2.5 group mb-4">
-            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 p-0.5 shadow-xl shadow-indigo-500/20 group-hover:shadow-indigo-500/40 transition-all duration-300">
-              <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center">
-                <Compass className="w-6 h-6 text-cyan-400 group-hover:rotate-45 transition-transform duration-500" />
-              </div>
-            </div>
+          <Link to="/" className="flex items-center space-x-3 group mb-4">
+            <img
+              src="/logo.png"
+              alt="Vazhikatti Logo"
+              className="w-12 h-12 rounded-2xl object-contain shadow-xl shadow-indigo-950/50 group-hover:scale-105 transition-transform duration-300 flex-shrink-0"
+            />
             <div className="text-left">
               <span className="font-extrabold text-2xl tracking-tight bg-gradient-to-r from-white via-slate-100 to-slate-400 bg-clip-text text-transparent">
                 Vazhikatti

@@ -13,6 +13,7 @@ import type { Destination, SelectedStop, TripCollection } from '../../types';
 import { useTheme } from '../../context/ThemeContext';
 import { calculateRouteMetrics } from '../../utils/routeOptimizer';
 import { updateUserTrip, createUserTrip, saveLocalTrips } from '../../services/tripService';
+import { trackTripCreated } from '../../services/analyticsService';
 import { findDuplicateStop, hasDuplicateStop, deduplicateStops } from '../../utils/placeMatching';
 
 export interface AddToFileModalProps {
@@ -158,6 +159,7 @@ export const AddToFileModal: React.FC<AddToFileModalProps> = ({
       // 2. Save locally and update parent state
       const nextTrips = [createdTrip, ...trips];
       saveLocalTrips(nextTrips, userId);
+      trackTripCreated({ destinationCount: createdTrip.stops?.length || 1 });
 
       if (onTripCreated) {
         onTripCreated(createdTrip);

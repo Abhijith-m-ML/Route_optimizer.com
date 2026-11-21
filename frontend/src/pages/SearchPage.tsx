@@ -25,6 +25,7 @@ import {
 } from '../services/searchHistoryService';
 import type { SearchHistoryItem } from '../services/searchHistoryService';
 import { searchWorldwidePlaces } from '../services/placesService';
+import { trackPlaceSearch } from '../services/analyticsService';
 import { loadLocalTrips, fetchUserTrips, saveLocalTrips } from '../services/tripService';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
 import { AddToFileModal } from '../components/Trips/AddToFileModal';
@@ -106,6 +107,7 @@ export const SearchPage: React.FC = () => {
     try {
       const places = await searchWorldwidePlaces(trimmed);
       setSearchResults(places);
+      trackPlaceSearch({ resultCount: places.length, source: 'search_page' });
 
       if (recordToHistory && places.length > 0) {
         const updated = addSearchHistory(trimmed, userId, {

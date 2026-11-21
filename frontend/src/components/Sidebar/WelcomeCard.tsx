@@ -4,7 +4,6 @@ import type { Destination } from '../../types';
 import { 
   Sparkles, 
   MapPin, 
-  Compass, 
   Route, 
   Share2, 
   HelpCircle,
@@ -27,7 +26,7 @@ export const WelcomeCard: React.FC<WelcomeCardProps> = ({
       {/* Welcoming Header */}
       <div>
         <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-[11px] font-bold uppercase tracking-wider mb-2.5">
-          <Compass className="w-3.5 h-3.5 text-cyan-400 animate-[spin_20s_linear_infinite]" />
+          <img src="/logo.png" alt="Vazhikatti" className="w-4 h-4 rounded-md object-contain flex-shrink-0" />
           <span>Vazhikatti Route Optimizer</span>
         </div>
 

@@ -48,9 +48,12 @@ export const SharedTripPreviewModal: React.FC<SharedTripPreviewModalProps> = ({
         
         {/* Header */}
         <div className="flex items-center justify-between mb-6 sm:mb-8">
-          <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
-            vazhikatti
-          </span>
+          <div className="flex items-center gap-2.5">
+            <img src="/logo.png" alt="Vazhikatti" className="w-7 h-7 rounded-lg object-contain shadow-sm" />
+            <span className="text-xl sm:text-2xl font-bold text-white tracking-tight select-none">
+              vazhikatti
+            </span>
+          </div>
           <span className="inline-flex items-center px-3.5 py-1 sm:px-4 sm:py-1 rounded-full text-[11px] sm:text-xs font-bold tracking-wider uppercase text-[#05df72] bg-[#032110] border border-[#0a3d20]">
             TRIP INVITATION
           </span>

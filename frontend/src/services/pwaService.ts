@@ -4,6 +4,8 @@
  * iOS Safari Add to Home Screen detection, and standalone state.
  */
 
+import { trackPWAInstalled } from './analyticsService';
+
 export interface PWAInstallChoice {
   outcome: 'accepted' | 'dismissed';
   platform: string;
@@ -53,6 +55,7 @@ if (typeof window !== 'undefined') {
     (window as any).__vazhikattiDeferredPrompt = null;
     promptListeners.forEach((listener) => listener());
     console.log('[Vazhikatti PWA] Application was successfully installed');
+    trackPWAInstalled();
   });
 }
 

@@ -10,6 +10,7 @@ import {
   registerServiceWorker,
   applyAppUpdate,
 } from '../services/pwaService';
+import { trackPWAInstalled } from '../services/analyticsService';
 
 export interface PWAContextType {
   isInstalled: boolean;
@@ -86,6 +87,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsInstalled(true);
         setCanInstall(false);
         setIsInstallModalOpen(false);
+        trackPWAInstalled(isAndroid ? 'android' : 'desktop');
       }
     } else {
       // If native prompt is unavailable (e.g. iOS or manual browser), open the visual guide modal

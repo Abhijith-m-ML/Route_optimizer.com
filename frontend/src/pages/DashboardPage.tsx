@@ -35,6 +35,7 @@ import { SettingsModal } from '../components/Navigation/SettingsModal';
 import { InstallAppModal } from '../components/Navigation/InstallAppModal';
 import { usePWA } from '../context/PWAContext';
 import { useTheme } from '../context/ThemeContext';
+import { trackTripCreated, trackRouteOptimized } from '../services/analyticsService';
 import { Settings } from 'lucide-react';
 
 function queuePendingSyncTrip(trip: TripCollection, userId: string) {
@@ -751,6 +752,7 @@ export const DashboardPage: React.FC = () => {
         title: 'Route Optimized!',
         description: `Saved ~${result.savedDistanceKm} km and ~${result.savedDurationMinutes} mins in "${activeTrip.name}".`,
       });
+      trackRouteOptimized({ stopsCount: activeTrip.stops.length, travelMode: activeTrip.travelMode });
       return;
     }
 
@@ -798,6 +800,7 @@ export const DashboardPage: React.FC = () => {
           ? `Saved ~${totalSavedKm.toFixed(1)} km and ~${totalSavedMins} mins in "${lastTripName}".`
           : `Optimized ${eligibleTrips.length} trips! Saved ~${totalSavedKm.toFixed(1)} km and ~${totalSavedMins} mins.`,
     });
+    trackRouteOptimized({ stopsCount: eligibleTrips.reduce((acc, t) => acc + (t.stops?.length || 0), 0), travelMode: 'mixed' });
   };
 
   const handleReverseRoute = () => {
@@ -998,6 +1001,7 @@ export const DashboardPage: React.FC = () => {
     const created = await createUserTrip(data, userId, user?.token);
     setTrips((prev) => [created, ...prev]);
     setActiveTripId(created.id);
+    trackTripCreated({ destinationCount: created.stops?.length || 0 });
     showToast({
       type: 'success',
       title: 'Trip Created',
