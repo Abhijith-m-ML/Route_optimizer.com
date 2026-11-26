@@ -39,11 +39,6 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
-      // Synchronize map theme preference with app theme
-      const currentMapTheme = localStorage.getItem('vazhikatti_map_theme');
-      if (!currentMapTheme || currentMapTheme === 'dark' || currentMapTheme === 'roadmap') {
-        localStorage.setItem('vazhikatti_map_theme', theme === 'dark' ? 'dark' : 'roadmap');
-      }
     } catch {}
   }, [theme]);
 

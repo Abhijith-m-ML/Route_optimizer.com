@@ -167,7 +167,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const isMarkerClickedRef = useRef<boolean>(false);
   const currentRouteGeoJsonRef = useRef<any>(null);
   const failsafeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const isInitialThemeMountRef = useRef<boolean>(true);
+  const routeRetryBoundRef = useRef<boolean>(false);
 
   // Guarantees the map loading overlay is dismissed and never blocks user interaction
   useEffect(() => {
@@ -370,15 +370,36 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   );
 
   // Helper function to safely apply or update GeoJSON route line source and layers on MapLibre
-  const applyRouteLineToMap = useCallback((geojson: any) => {
+  const applyRouteLineToMap = useCallback((geojson: any, force = false) => {
     if (!mapInstanceRef.current) return;
     const map = mapInstanceRef.current;
-    if (!map.isStyleLoaded()) return;
+
+    const scheduleRouteRetry = () => {
+      if (routeRetryBoundRef.current) return;
+      routeRetryBoundRef.current = true;
+      const retryApply = () => {
+        routeRetryBoundRef.current = false;
+        if (currentRouteGeoJsonRef.current) {
+          applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+        }
+      };
+      map.once('style.load', retryApply);
+      map.once('idle', retryApply);
+    };
+
+    if (!force && !map.isStyleLoaded()) {
+      scheduleRouteRetry();
+      return;
+    }
 
     try {
+      const casingColor = currentThemeRef.current === 'dark' ? '#0f172a' : '#ffffff';
       const existingSource = map.getSource('route-line-source') as maplibregl.GeoJSONSource | undefined;
       if (existingSource) {
         existingSource.setData(geojson);
+        if (map.getLayer('route-line-casing')) {
+          map.setPaintProperty('route-line-casing', 'line-color', casingColor);
+        }
       } else {
         map.addSource('route-line-source', {
           type: 'geojson',
@@ -396,7 +417,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
               'line-cap': 'round',
             },
             paint: {
-              'line-color': currentThemeRef.current === 'dark' ? '#0f172a' : '#ffffff',
+              'line-color': casingColor,
               'line-width': 7.5,
               'line-opacity': 0.8,
             },
@@ -423,6 +444,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       }
     } catch (err) {
       console.warn('[InteractiveMap] Route layer application non-fatal error:', err);
+      scheduleRouteRetry();
     }
   }, []);
 
@@ -472,9 +494,24 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         }
       };
 
-      map.on('load', markReady);
-      map.on('style.load', markReady);
-      map.on('idle', markReady);
+      map.on('load', () => {
+        markReady();
+        if (currentRouteGeoJsonRef.current && !map.getSource('route-line-source')) {
+          applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+        }
+      });
+      map.on('style.load', () => {
+        markReady();
+        if (currentRouteGeoJsonRef.current) {
+          applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+        }
+      });
+      map.on('idle', () => {
+        markReady();
+        if (currentRouteGeoJsonRef.current && !map.getSource('route-line-source')) {
+          applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+        }
+      });
       map.on('render', () => {
         if (map.isStyleLoaded()) {
           markReady();
@@ -832,6 +869,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   };
 
   const handleThemeChange = (theme: MapThemeType) => {
+    const prevTheme = currentThemeRef.current;
     setCurrentTheme(theme);
     currentThemeRef.current = theme;
     setShowThemeMenu(false);
@@ -845,55 +883,85 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     if (!mapInstanceRef.current) return;
     const map = mapInstanceRef.current;
     const styleUrl = getGeoapifyMapStyleUrl(theme);
+    const prevStyleUrl = getGeoapifyMapStyleUrl(prevTheme);
 
-    map.once('style.load', () => {
+    if (styleUrl === prevStyleUrl) {
       if (currentRouteGeoJsonRef.current) {
-        applyRouteLineToMap(currentRouteGeoJsonRef.current);
+        applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+      }
+      return;
+    }
+
+    const restoreRouteOnStyleReady = () => {
+      if (currentRouteGeoJsonRef.current) {
+        applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
       }
       setStatus('ready');
+    };
+
+    map.once('style.load', restoreRouteOnStyleReady);
+    map.once('idle', () => {
+      if (currentRouteGeoJsonRef.current && !map.getSource('route-line-source')) {
+        applyRouteLineToMap(currentRouteGeoJsonRef.current, true);
+      }
     });
 
     map.setStyle(styleUrl);
   };
 
-  // Synchronize map theme when application global theme changes (after initial map mount)
-  useEffect(() => {
-    if (isInitialThemeMountRef.current) {
-      isInitialThemeMountRef.current = false;
-      return;
-    }
-    const targetMapTheme: MapThemeType = isDark ? 'dark' : 'roadmap';
-    if (currentTheme !== 'satellite' && currentTheme !== targetMapTheme) {
-      handleThemeChange(targetMapTheme);
-    }
-  }, [isDark]);
-
   const activeStop = stops.find((s) => s.id === activeStopId);
 
+  const isDarkMap = currentTheme === 'dark';
+
   return (
-    <div className="relative w-full h-full min-h-0 flex-1 bg-slate-950 overflow-hidden select-none">
+    <div
+      className={`relative w-full h-full min-h-0 flex-1 overflow-hidden select-none ${
+        isDarkMap ? 'bg-slate-950' : 'bg-[#f8fafc]'
+      }`}
+    >
       {/* Real MapLibre + Geoapify Mounting DOM Container */}
       <div 
         ref={mapContainerRef} 
         id="google-map"
         className="absolute inset-0 w-full h-full"
-        style={{ width: '100%', height: '100%', minHeight: '100%' }}
+        style={{
+          width: '100%',
+          height: '100%',
+          minHeight: '100%',
+          backgroundColor: isDarkMap ? '#020617' : '#f8fafc',
+        }}
       />
 
       {/* --- UI State 1: Loading State --- */}
       {status === 'loading' && (
         <div 
           onClick={() => setStatus('ready')}
-          className="absolute inset-0 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center z-30 text-slate-100 cursor-pointer select-none"
+          className={`absolute inset-0 backdrop-blur-md flex flex-col items-center justify-center z-30 cursor-pointer select-none ${
+            isDarkMap ? 'bg-slate-950/90 text-slate-100' : 'bg-slate-50/95 text-slate-900'
+          }`}
           title="Click to dismiss loading screen"
         >
           <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 p-0.5 shadow-2xl shadow-indigo-500/25 mb-4 animate-pulse">
-            <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center">
-              <Compass className="w-7 h-7 text-cyan-400 animate-[spin_4s_linear_infinite]" />
+            <div
+              className={`w-full h-full rounded-[14px] flex items-center justify-center ${
+                isDarkMap ? 'bg-slate-950' : 'bg-white'
+              }`}
+            >
+              <Compass
+                className={`w-7 h-7 animate-[spin_4s_linear_infinite] ${
+                  isDarkMap ? 'text-cyan-400' : 'text-indigo-600'
+                }`}
+              />
             </div>
           </div>
-          <h3 className="font-bold text-base text-white tracking-wide">Loading Mumbai Interactive Map</h3>
-          <p className="text-xs text-slate-400 mt-1">Connecting to Geoapify OSM Bright Map Tiles...</p>
+          <h3 className={`font-bold text-base tracking-wide ${isDarkMap ? 'text-white' : 'text-slate-900'}`}>
+            Loading Mumbai Interactive Map
+          </h3>
+          <p className={`text-xs mt-1 ${isDarkMap ? 'text-slate-400' : 'text-slate-500'}`}>
+            {isDarkMap
+              ? 'Connecting to Geoapify Dark Matter Map Tiles...'
+              : 'Connecting to Geoapify OSM Bright Map Tiles...'}
+          </p>
         </div>
       )}
 
