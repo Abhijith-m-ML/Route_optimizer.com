@@ -9,6 +9,7 @@ import {
   FolderPlus, 
   Compass, 
   ArrowLeft, 
+  ArrowUpRight,
   Loader2, 
   Globe2
 } from 'lucide-react';
@@ -24,7 +25,7 @@ import {
   clearSearchHistory 
 } from '../services/searchHistoryService';
 import type { SearchHistoryItem } from '../services/searchHistoryService';
-import { searchWorldwidePlaces } from '../services/placesService';
+import { geoapifyAutocomplete } from '../services/geoapifyService';
 import { trackPlaceSearch } from '../services/analyticsService';
 import { loadLocalTrips, fetchUserTrips, saveLocalTrips } from '../services/tripService';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
@@ -46,7 +47,11 @@ export const SearchPage: React.FC = () => {
   const [isSearching, setIsSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<Destination[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
-  const searchTimeoutRef = useRef<any>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const latestRequestIdRef = useRef<number>(0);
 
   // Continent selection state
   const [selectedContinent, setSelectedContinent] = useState<ContinentCategory | null>(null);
@@ -91,40 +96,111 @@ export const SearchPage: React.FC = () => {
     setSearchHistory(getSearchHistory(userId));
   }, [userId]);
 
-  // Live debounced search execution
+  // Acquire user's current location silently if already permitted for local ranking bias
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+    const requestLoc = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        },
+        () => {},
+        { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 }
+      );
+    };
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((perm) => {
+          if (perm.state === 'granted') requestLoc();
+        })
+        .catch(() => {});
+    }
+  }, []);
+
+  // Derive geographic ranking bias from user's location or active trip stops
+  const searchBiasCoords = useMemo(() => {
+    if (userCoords) return userCoords;
+    const allStops = trips.flatMap((t) => t.stops || []);
+    if (allStops.length > 0) {
+      const latest = allStops[0];
+      if (latest?.coordinates) {
+        return { lat: latest.coordinates.lat, lng: latest.coordinates.lng };
+      }
+    }
+    return null;
+  }, [userCoords, trips]);
+
+  // Live debounced autocomplete execution with AbortController & stale-response guard
   const executeSearch = useCallback(async (query: string, recordToHistory = false) => {
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (trimmed.length < 2) {
+      if (searchAbortRef.current) {
+        searchAbortRef.current.abort();
+        searchAbortRef.current = null;
+      }
       setSearchResults([]);
       setHasSearched(false);
       setIsSearching(false);
+      setSearchError(null);
       return;
     }
 
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    const requestId = ++latestRequestIdRef.current;
+
     setIsSearching(true);
     setHasSearched(true);
+    setSearchError(null);
 
     try {
-      const places = await searchWorldwidePlaces(trimmed);
+      const places = await geoapifyAutocomplete(trimmed, {
+        limit: 8,
+        biasLat: searchBiasCoords?.lat,
+        biasLon: searchBiasCoords?.lng,
+        signal: controller.signal,
+      });
+
+      if (controller.signal.aborted || requestId !== latestRequestIdRef.current) {
+        return;
+      }
+
       setSearchResults(places);
       trackPlaceSearch({ resultCount: places.length, source: 'search_page' });
 
       if (recordToHistory && places.length > 0) {
         const updated = addSearchHistory(trimmed, userId, {
           placeName: places[0]?.name,
-          subtitle: places[0]?.city || places[0]?.country,
+          subtitle: places[0]?.shortAddress || places[0]?.city || places[0]?.country,
         });
         setSearchHistory(updated);
       }
-    } catch (err) {
-      console.warn('[SearchPage] Search failed:', err);
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || requestId !== latestRequestIdRef.current) {
+        return;
+      }
+      console.warn('[SearchPage] Autocomplete failed:', err);
       setSearchResults([]);
+      setSearchError('Could not load suggestions. Please check your connection and try again.');
     } finally {
-      setIsSearching(false);
+      if (requestId === latestRequestIdRef.current) {
+        setIsSearching(false);
+      }
     }
-  }, [userId]);
+  }, [userId, searchBiasCoords]);
 
-  // Handle input changes with debouncing
+  useEffect(() => {
+    return () => {
+      if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+    };
+  }, []);
+
+  // Handle input changes with ~300ms debouncing & minimum 2 characters
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setSearchQuery(value);
@@ -138,16 +214,24 @@ export const SearchPage: React.FC = () => {
       clearTimeout(searchTimeoutRef.current);
     }
 
-    if (!value.trim()) {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length < 2) {
+      if (searchAbortRef.current) {
+        searchAbortRef.current.abort();
+        searchAbortRef.current = null;
+      }
+      latestRequestIdRef.current++;
       setSearchResults([]);
       setHasSearched(false);
       setIsSearching(false);
+      setSearchError(null);
       return;
     }
 
+    setIsSearching(true);
     searchTimeoutRef.current = setTimeout(() => {
       executeSearch(value, false);
-    }, 320);
+    }, 300);
   };
 
   // Handle explicit form submission (Enter key)
@@ -156,17 +240,24 @@ export const SearchPage: React.FC = () => {
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
     }
-    if (searchQuery.trim()) {
+    if (searchQuery.trim().length >= 2) {
       executeSearch(searchQuery, true);
     }
   };
 
   // Clear search input
   const handleClearInput = () => {
+    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+    latestRequestIdRef.current++;
     setSearchQuery('');
     setSearchResults([]);
     setHasSearched(false);
     setIsSearching(false);
+    setSearchError(null);
     setSelectedContinent(null);
   };
 
@@ -205,15 +296,29 @@ export const SearchPage: React.FC = () => {
     setIsAddToFileOpen(true);
   };
 
+  // Select a suggestion: record in history and preview on the map without auto-adding
+  const handleSelectSuggestion = (destination: Destination) => {
+    const subtitle =
+      [destination.city, destination.state, destination.country]
+        .filter((v, i, arr) => Boolean(v) && v !== destination.name && arr.indexOf(v) === i)
+        .join(', ') ||
+      destination.shortAddress ||
+      destination.address;
+
+    const updated = addSearchHistory(destination.name, userId, {
+      placeName: destination.name,
+      subtitle,
+    });
+    setSearchHistory(updated);
+
+    navigate('/dashboard', {
+      state: { previewDestination: destination },
+    });
+  };
+
   // View destination on map (navigate to dashboard and center/focus)
   const handleViewOnMap = (destination: Destination) => {
-    // Record in search history
-    addSearchHistory(destination.name, userId, {
-      placeName: destination.name,
-      subtitle: destination.city || destination.country,
-    });
-    // Navigate to dashboard
-    navigate('/dashboard');
+    handleSelectSuggestion(destination);
   };
 
   // Existing trip names for duplicate validation
@@ -301,53 +406,95 @@ export const SearchPage: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 space-y-7">
-        {/* VIEW 1: Active Search Results View */}
+        {/* VIEW 1: Google Maps-Style Compact Live Autocomplete Suggestions */}
         {hasSearched && (
-          <section className="space-y-4 animate-fade-in" aria-label="Search Results">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base sm:text-lg font-bold tracking-tight">
-                  Search Results
-                </h2>
-                <p className="text-xs text-slate-400">
-                  {searchResults.length} places found for "{searchQuery}"
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleClearInput}
-                className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
-              >
-                Clear Results
-              </button>
-            </div>
-
-            {searchResults.length === 0 && !isSearching ? (
+          <section className="space-y-2 animate-fade-in" aria-label="Search Suggestions">
+            {searchError ? (
               <div
-                className={`text-center py-12 px-4 rounded-3xl border ${
+                className={`text-center py-8 px-4 rounded-2xl border ${
+                  isDark ? 'bg-slate-900/50 border-slate-800 text-slate-300' : 'bg-white border-slate-200 text-slate-700 shadow-xs'
+                }`}
+              >
+                <p className="text-xs font-semibold">{searchError}</p>
+              </div>
+            ) : searchResults.length === 0 && !isSearching ? (
+              <div
+                className={`text-center py-10 px-4 rounded-2xl border ${
                   isDark ? 'bg-slate-900/40 border-slate-800' : 'bg-white border-slate-200 shadow-xs'
                 }`}
               >
-                <div className="w-12 h-12 rounded-2xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center mx-auto mb-3">
-                  <Globe2 className="w-6 h-6" />
+                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center mx-auto mb-2.5">
+                  <Globe2 className="w-5 h-5" />
                 </div>
-                <h3 className="text-sm font-bold">No places found</h3>
+                <h3 className="text-sm font-bold">No matching places found</h3>
                 <p className="text-xs text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
-                  Try searching for a global city, country, or landmark (e.g., Paris, Tokyo, Cairo, New York, or Sydney).
+                  No results for "{searchQuery}". Try another village, city, landmark, or address.
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                {searchResults.map((dest) => (
-                  <DestinationCard
-                    key={dest.id}
-                    destination={dest}
-                    isDark={isDark}
-                    onAddToFile={() => handleOpenAddToFile(dest)}
-                    onViewOnMap={() => handleViewOnMap(dest)}
-                  />
-                ))}
+              <div
+                data-testid="search-suggestions-list"
+                className={`rounded-2xl border divide-y overflow-hidden shadow-xs overscroll-contain ${
+                  isDark
+                    ? 'bg-slate-900/80 border-slate-800 divide-slate-800/80'
+                    : 'bg-white border-slate-200 divide-slate-100'
+                }`}
+              >
+                {searchResults.slice(0, 8).map((dest) => {
+                  const secondaryParts = [dest.city, dest.state, dest.country].filter(
+                    (part, idx, arr) =>
+                      Boolean(part) && part !== dest.name && arr.indexOf(part) === idx
+                  );
+                  const secondaryText =
+                    secondaryParts.length > 0
+                      ? secondaryParts.join(', ')
+                      : dest.shortAddress || dest.address;
+
+                  return (
+                    <button
+                      key={dest.id}
+                      type="button"
+                      onClick={() => handleSelectSuggestion(dest)}
+                      data-testid="search-suggestion-item"
+                      className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors ${
+                        isDark
+                          ? 'hover:bg-slate-800/70 active:bg-slate-800 text-slate-100'
+                          : 'hover:bg-slate-50 active:bg-slate-100 text-slate-900'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div
+                          className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                            isDark
+                              ? 'bg-slate-800 text-indigo-400'
+                              : 'bg-slate-100 text-indigo-600'
+                          }`}
+                        >
+                          <MapPin className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold truncate leading-snug">
+                            {dest.name}
+                          </p>
+                          {secondaryText && (
+                            <p
+                              className={`text-xs truncate mt-0.5 ${
+                                isDark ? 'text-slate-400' : 'text-slate-500'
+                              }`}
+                            >
+                              {secondaryText}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <ArrowUpRight
+                        className={`w-4 h-4 flex-shrink-0 ${
+                          isDark ? 'text-slate-500' : 'text-slate-400'
+                        }`}
+                      />
+                    </button>
+                  );
+                })}
               </div>
             )}
           </section>

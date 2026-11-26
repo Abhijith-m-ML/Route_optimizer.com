@@ -10,16 +10,7 @@ function formatShortAddress(address: string): string {
   return address;
 }
 
-// Fallback high-resolution photos for various categories
-const CATEGORY_DEFAULT_PHOTOS: Record<PlaceCategory, string> = {
-  heritage: 'https://images.unsplash.com/photo-1570168007204-dfb528c6958f?w=800&auto=format&fit=crop&q=80',
-  beach: 'https://images.unsplash.com/photo-1567157577867-05ccb1388e66?w=800&auto=format&fit=crop&q=80',
-  market: 'https://images.unsplash.com/photo-1509099836639-18ba1795216d?w=800&auto=format&fit=crop&q=80',
-  food: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=800&auto=format&fit=crop&q=80',
-  nature: 'https://images.unsplash.com/photo-1588714477688-cf28a50e94f7?w=800&auto=format&fit=crop&q=80',
-  spiritual: 'https://images.unsplash.com/photo-1582510003544-4d00b7f74220?w=800&auto=format&fit=crop&q=80',
-  modern: 'https://images.unsplash.com/photo-1566552881560-0be862a7c445?w=800&auto=format&fit=crop&q=80',
-};
+// Fallback high-resolution photos are not fetched for compact autocomplete suggestions
 
 // Default fallback Geoapify API key for production stability
 const FALLBACK_GEOAPIFY_KEY = '37474d11d3de48b0a71f97304ab9cff1';
@@ -58,7 +49,8 @@ export function getGeoapifyMapStyleUrl(theme: 'roadmap' | 'dark' | 'satellite' =
 }
 
 // In-memory caches to prevent repeated API calls and preserve quota
-const searchCache = new Map<string, Destination[]>();
+const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const searchCache = new Map<string, { data: Destination[]; timestamp: number }>();
 const reverseCache = new Map<string, { name: string; address: string; shortAddress: string; city?: string; state?: string; country?: string }>();
 const routeCache = new Map<string, GeoapifyRouteResult>();
 
@@ -110,53 +102,136 @@ function mapGeoapifyCategory(categories?: string[], name?: string): PlaceCategor
   return 'modern';
 }
 
+function approxDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function rankAndDeduplicateGeoapifyResults(
+  items: Destination[],
+  query: string,
+  biasLat?: number,
+  biasLon?: number
+): Destination[] {
+  const q = query.trim().toLowerCase();
+  const seenPlaceIds = new Set<string>();
+  const seenCoordKeys = new Set<string>();
+  const unique: Destination[] = [];
+
+  for (const item of items) {
+    const pid = item.placeId ? String(item.placeId) : '';
+    const coordKey = `${item.name.trim().toLowerCase()}_${(item.shortAddress || '').trim().toLowerCase()}_${item.coordinates.lat.toFixed(2)}_${item.coordinates.lng.toFixed(2)}`;
+    if ((pid && seenPlaceIds.has(pid)) || seenCoordKeys.has(coordKey)) {
+      continue;
+    }
+    if (pid) seenPlaceIds.add(pid);
+    seenCoordKeys.add(coordKey);
+    unique.push(item);
+  }
+
+  const hasBias = typeof biasLat === 'number' && typeof biasLon === 'number' && Number.isFinite(biasLat) && Number.isFinite(biasLon);
+
+  return unique
+    .map((item) => {
+      const nameLower = item.name.trim().toLowerCase();
+      const addrLower = (item.address || '').toLowerCase();
+      let score = 0;
+
+      if (nameLower === q) score += 1000;
+      else if (nameLower.startsWith(q)) score += 600;
+      else if (nameLower.includes(` ${q}`)) score += 400;
+      else if (nameLower.includes(q)) score += 250;
+      else if (addrLower.includes(q)) score += 80;
+
+      if (hasBias) {
+        const distKm = approxDistanceKm(biasLat!, biasLon!, item.coordinates.lat, item.coordinates.lng);
+        // Strong proximity boost for local villages/towns without overriding exact global city matches
+        score += 350 / (1 + distKm / 80);
+      }
+
+      return { item, score };
+    })
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.item);
+}
+
 /**
- * Geocoding & Autocomplete via Geoapify API
- * Includes 450ms debounce support, query cancellation, caching, and rate-limit safety.
+ * Geocoding & Autocomplete via Geoapify API (backend proxy first to protect API key)
+ * Includes AbortController query cancellation, proximity bias, ranking, and short-TTL caching.
  */
 export async function geoapifyAutocomplete(
   query: string,
-  options: { stateBias?: string; limit?: number } = {}
+  options: { stateBias?: string; limit?: number; biasLat?: number; biasLon?: number; signal?: AbortSignal } = {}
 ): Promise<Destination[]> {
   const trimmed = query.trim();
   if (!trimmed || trimmed.length < 2) return [];
 
-  const apiKey = getGeoapifyApiKey();
-  const limit = options.limit || 8;
-  const cacheKey = `${trimmed.toLowerCase()}_${options.stateBias || ''}_${limit}`;
+  const limit = Math.min(Math.max(options.limit || 8, 1), 15);
+  const fetchLimit = Math.min(limit + 4, 15);
+  const biasKey =
+    typeof options.biasLat === 'number' && typeof options.biasLon === 'number'
+      ? `${options.biasLat.toFixed(2)},${options.biasLon.toFixed(2)}`
+      : '';
+  const cacheKey = `${trimmed.toLowerCase()}_${options.stateBias || ''}_${biasKey}_${limit}`;
 
-  // Check cache first
-  if (searchCache.has(cacheKey)) {
-    return searchCache.get(cacheKey)!;
+  // Check short-TTL cache first
+  const cached = searchCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < SEARCH_CACHE_TTL_MS) {
+    return cached.data;
   }
 
   // Cancel prior in-flight request if user is still actively typing
   if (activeSearchAbortController) {
     activeSearchAbortController.abort();
   }
-  activeSearchAbortController = new AbortController();
+  const localController = new AbortController();
+  activeSearchAbortController = localController;
+
+  const combinedSignal = options.signal || localController.signal;
+  if (options.signal) {
+    options.signal.addEventListener('abort', () => localController.abort(), { once: true });
+  }
 
   try {
-    const url = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
-    url.searchParams.set('text', trimmed);
-    url.searchParams.set('limit', String(limit));
-    url.searchParams.set('apiKey', apiKey);
-
-    // Optional country/state bias if query does not already specify a country
-    if (options.stateBias && options.stateBias !== 'All States' && !trimmed.toLowerCase().includes(options.stateBias.toLowerCase())) {
-      url.searchParams.set('filter', `countrycode:in`);
+    const proxyParams = new URLSearchParams({
+      text: trimmed,
+      limit: String(fetchLimit),
+    });
+    if (typeof options.biasLat === 'number' && typeof options.biasLon === 'number') {
+      proxyParams.set('lat', String(options.biasLat));
+      proxyParams.set('lon', String(options.biasLon));
     }
 
-    let res: Response;
+    let res: Response | null = null;
     try {
-      res = await fetch(url.toString(), { signal: activeSearchAbortController.signal });
+      res = await fetch(`/api/places/autocomplete?${proxyParams.toString()}`, {
+        signal: combinedSignal,
+      });
       if (!res.ok) {
-        throw new Error(`Direct status ${res.status}`);
+        res = null;
       }
-    } catch (directErr) {
-      // Automatic fallback to backend proxy (/api/places/autocomplete)
-      const proxyUrl = `/api/places/autocomplete?text=${encodeURIComponent(trimmed)}&limit=${limit}`;
-      res = await fetch(proxyUrl);
+    } catch (proxyErr: any) {
+      if (proxyErr?.name === 'AbortError') throw proxyErr;
+      res = null;
+    }
+
+    // Fallback to direct Geoapify only if backend proxy is unavailable (e.g. static preview)
+    if (!res) {
+      const apiKey = getGeoapifyApiKey();
+      const directUrl = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
+      directUrl.searchParams.set('text', trimmed);
+      directUrl.searchParams.set('limit', String(fetchLimit));
+      directUrl.searchParams.set('lang', 'en');
+      directUrl.searchParams.set('apiKey', apiKey);
+      if (typeof options.biasLat === 'number' && typeof options.biasLon === 'number') {
+        directUrl.searchParams.set('bias', `proximity:${options.biasLon},${options.biasLat}`);
+      }
+      res = await fetch(directUrl.toString(), { signal: combinedSignal });
     }
 
     if (!res.ok) {
@@ -170,45 +245,69 @@ export async function geoapifyAutocomplete(
     const data = await res.json();
     const features = Array.isArray(data.features) ? data.features : [];
 
-    const destinations: Destination[] = features.map((f: any, idx: number) => {
-      const props = f.properties || {};
-      const coords = f.geometry?.coordinates || [0, 0];
-      const lng = Number(props.lon ?? coords[0]);
-      const lat = Number(props.lat ?? coords[1]);
+    const rawDestinations: Destination[] = features
+      .map((f: any) => {
+        const props = f.properties || {};
+        const coords = f.geometry?.coordinates || [0, 0];
+        const lng = Number(props.lon ?? coords[0]);
+        const lat = Number(props.lat ?? coords[1]);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
 
-      const primaryName = props.name || props.address_line1 || trimmed;
-      const formattedAddress = props.formatted || `${primaryName}, ${props.city || ''}, ${props.state || ''}, ${props.country || ''}`.replace(/,\s*,/g, ', ').trim();
-      const shortAddr = formatShortAddress(props.address_line1 ? `${props.address_line1}, ${props.city || props.state || props.country || ''}` : formattedAddress);
-      const cat = mapGeoapifyCategory(props.categories, primaryName);
+        const primaryName = props.name || props.address_line1 || props.city || props.town || props.village || trimmed;
+        const secondaryParts = [
+          props.city || props.town || props.village || props.county,
+          props.state,
+          props.country,
+        ].filter((part, i, arr) => Boolean(part) && part !== primaryName && arr.indexOf(part) === i);
 
-      return {
-        id: `geo_${props.place_id || `${lat.toFixed(4)}_${lng.toFixed(4)}`}_${idx}`,
-        name: primaryName,
-        address: formattedAddress,
-        shortAddress: shortAddr,
-        coordinates: { lat, lng },
-        category: cat,
-        photoUrl: CATEGORY_DEFAULT_PHOTOS[cat],
-        city: props.city || props.county,
-        state: props.state,
-        country: props.country,
-        placeId: props.place_id,
-        typicalVisitDurationMinutes: 60,
-      };
-    });
+        const formattedAddress =
+          props.formatted ||
+          [primaryName, ...secondaryParts].filter(Boolean).join(', ');
+        const shortAddr = secondaryParts.length > 0
+          ? secondaryParts.join(', ')
+          : formatShortAddress(formattedAddress);
+        const cat = mapGeoapifyCategory(props.categories, primaryName);
+        const stableId = props.place_id
+          ? `geo_${props.place_id}`
+          : `geo_${lat.toFixed(4)}_${lng.toFixed(4)}`;
 
-    // Cache valid results
-    if (destinations.length > 0) {
-      searchCache.set(cacheKey, destinations);
+        return {
+          id: stableId,
+          name: primaryName,
+          address: formattedAddress,
+          shortAddress: shortAddr,
+          coordinates: { lat, lng },
+          category: cat,
+          photoUrl: '',
+          city: props.city || props.town || props.village || props.county,
+          state: props.state,
+          country: props.country,
+          placeId: props.place_id,
+          typicalVisitDurationMinutes: 60,
+        } as Destination;
+      })
+      .filter(Boolean) as Destination[];
+
+    const ranked = rankAndDeduplicateGeoapifyResults(
+      rawDestinations,
+      trimmed,
+      options.biasLat,
+      options.biasLon
+    ).slice(0, limit);
+
+    // Cache valid results with timestamp
+    if (ranked.length > 0) {
+      searchCache.set(cacheKey, { data: ranked, timestamp: Date.now() });
       if (searchCache.size > 200) {
         const oldestKey = searchCache.keys().next().value;
         if (oldestKey) searchCache.delete(oldestKey);
       }
     }
 
-    return destinations;
+    return ranked;
   } catch (err: any) {
     if (err.name === 'AbortError') {
+      if (options.signal) throw err;
       return [];
     }
     console.warn('[Geoapify] Autocomplete request failed:', err);

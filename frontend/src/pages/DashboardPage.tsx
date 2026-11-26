@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Navbar } from '../components/Navbar';
 import { Sidebar } from '../components/Sidebar/Sidebar';
@@ -31,6 +31,7 @@ import { OnboardingModal } from '../components/OnboardingModal';
 import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
 import { DeleteTripModal } from '../components/Trips/DeleteTripModal';
 import { MyTripsModal } from '../components/Trips/MyTripsModal';
+import { AddToFileModal } from '../components/Trips/AddToFileModal';
 import { EditProfileModal } from '../components/EditProfileModal';
 import { PolarstepsBottomSheet } from '../components/Sidebar/PolarstepsBottomSheet';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
@@ -39,7 +40,7 @@ import { InstallAppModal } from '../components/Navigation/InstallAppModal';
 import { usePWA } from '../context/PWAContext';
 import { useTheme } from '../context/ThemeContext';
 import { trackTripCreated, trackRouteOptimized } from '../services/analyticsService';
-import { Settings } from 'lucide-react';
+import { Settings, FolderPlus, MapPin, X } from 'lucide-react';
 
 function queuePendingSyncTrip(trip: TripCollection, userId: string) {
   try {
@@ -83,6 +84,7 @@ export const DashboardPage: React.FC = () => {
   const { isDark } = useTheme();
   const { isInstallModalOpen, closeInstallModal, hasUpdate, applyUpdate } = usePWA();
   const navigate = useNavigate();
+  const location = useLocation();
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
 
   // -------------------------------------------------------------
@@ -128,6 +130,18 @@ export const DashboardPage: React.FC = () => {
 
   // Mobile active tab toggle ('sidebar' | 'map')
   const [mobileView, setMobileView] = useState<'sidebar' | 'map'>('map');
+  const [previewDestination, setPreviewDestination] = useState<Destination | null>(null);
+  const [isAddToFileModalOpen, setIsAddToFileModalOpen] = useState(false);
+
+  // Handle previewDestination passed from SearchPage autocomplete selection
+  useEffect(() => {
+    const state = location.state as { previewDestination?: Destination } | null;
+    if (state?.previewDestination) {
+      setPreviewDestination(state.previewDestination);
+      setMobileView('map');
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
 
   const showToast = (toastMsg: Omit<ToastMessage, 'id'>) => {
     const id = Date.now().toString();
@@ -1387,11 +1401,59 @@ export const DashboardPage: React.FC = () => {
           <InteractiveMap
             stops={currentStops}
             activeStopId={activeStopId}
+            previewDestination={previewDestination}
             travelMode={travelMode}
             onSelectStop={(id) => setActiveStopId(id)}
             onRemoveStop={handleRemoveStop}
             onSetAsStart={handleSetAsStartById}
           />
+
+          {/* Selected Search Suggestion Preview Card (Shows location on map before adding to a trip) */}
+          {previewDestination && (
+            <div
+              data-testid="search-preview-card"
+              className={`fixed lg:absolute z-40 left-[max(12px,calc(env(safe-area-inset-left,0px)+12px))] right-[max(12px,calc(env(safe-area-inset-right,0px)+12px))] lg:left-4 lg:right-auto lg:w-96 bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] lg:bottom-16 rounded-2xl border p-3.5 shadow-2xl backdrop-blur-xl transition-all ${
+                isDark
+                  ? 'bg-slate-900/95 border-slate-700/80 text-slate-100 shadow-black/60'
+                  : 'bg-white/95 border-slate-200 text-slate-900 shadow-slate-900/20'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-indigo-600/15 text-indigo-500 flex items-center justify-center flex-shrink-0 mt-0.5">
+                    <MapPin className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-sm truncate leading-snug">
+                      {previewDestination.name}
+                    </h4>
+                    <p className={`text-xs line-clamp-2 mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                      {previewDestination.address || previewDestination.shortAddress}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewDestination(null)}
+                  className="p-1.5 rounded-xl text-slate-400 hover:text-slate-200 hover:bg-slate-800/40 transition flex-shrink-0"
+                  aria-label="Close location preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsAddToFileModalOpen(true)}
+                  data-testid="preview-add-to-file-btn"
+                  className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold shadow transition active:scale-[0.98]"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>Add to File</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Polarsteps-Style Draggable Bottom Sheet (Mobile & Tablet) */}
           <PolarstepsBottomSheet
@@ -1590,6 +1652,30 @@ export const DashboardPage: React.FC = () => {
           </button>
         </aside>
       )}
+
+      {/* Add To File Modal (from Search Suggestion Map Preview) */}
+      <AddToFileModal
+        isOpen={isAddToFileModalOpen}
+        onClose={() => setIsAddToFileModalOpen(false)}
+        destination={previewDestination}
+        trips={trips}
+        userId={userId}
+        token={user?.token}
+        onTripUpdated={(updatedTrip) => {
+          setTrips((prev) => prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t)));
+          setPreviewDestination(null);
+        }}
+        onTripCreated={(newTrip) => {
+          setTrips((prev) => [newTrip, ...prev]);
+          setPreviewDestination(null);
+        }}
+        onSuccessToast={(msg) => {
+          showToast({ type: 'success', title: msg });
+        }}
+        onWarningToast={(msg) => {
+          showToast({ type: 'warning', title: msg });
+        }}
+      />
 
       {/* Notification Toast */}
       <Toast toast={toast} onClose={() => setToast(null)} />

@@ -33,7 +33,7 @@ import {
   geoapifyCalculateRoute 
 } from '../../services/geoapifyService';
 import { useTheme } from '../../context/ThemeContext';
-import type { SelectedStop, TravelMode } from '../../types';
+import type { SelectedStop, TravelMode, Destination } from '../../types';
 import googleMapsPinIcon from '../../assets/google-maps-pin.png';
 
 // Official Mumbai geographic coordinates
@@ -49,6 +49,7 @@ type MapLoadingStatus = 'loading' | 'ready' | 'missing_key' | 'error';
 export interface InteractiveMapProps {
   stops?: SelectedStop[];
   activeStopId?: string | null;
+  previewDestination?: Destination | null;
   travelMode?: TravelMode;
   onSelectStop?: (id: string) => void;
   onRemoveStop?: (id: string) => void;
@@ -145,6 +146,7 @@ const getInitialMapTheme = (): MapThemeType => {
 export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   stops = [],
   activeStopId = null,
+  previewDestination = null,
   travelMode = 'DRIVING',
   onSelectStop,
   onRemoveStop,
@@ -153,6 +155,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
   const markersMapRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+  const previewMarkerRef = useRef<maplibregl.Marker | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
   const prevStopsCountRef = useRef<number>(0);
 
@@ -206,6 +209,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       if (popupRef.current) {
         popupRef.current.remove();
         popupRef.current = null;
+      }
+      if (previewMarkerRef.current) {
+        previewMarkerRef.current.remove();
+        previewMarkerRef.current = null;
       }
 
       const badgeLabel =
@@ -590,6 +597,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         popupRef.current.remove();
         popupRef.current = null;
       }
+      if (previewMarkerRef.current) {
+        previewMarkerRef.current.remove();
+        previewMarkerRef.current = null;
+      }
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -742,6 +753,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         popupRef.current.remove();
         popupRef.current = null;
       }
+      if (previewMarkerRef.current) {
+        previewMarkerRef.current.remove();
+        previewMarkerRef.current = null;
+      }
       setMobileSelectedStop(null);
       userClickedStopIdRef.current = null;
       map.panTo([MUMBAI_CENTER.lng, MUMBAI_CENTER.lat]);
@@ -750,6 +765,42 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
 
     prevStopsCountRef.current = currentCount;
   }, [stops, activeStopId, status, onSelectStop, openInfoWindowForStop]);
+
+  // Display temporary preview marker & center map when user selects a search suggestion
+  useEffect(() => {
+    if (!mapInstanceRef.current || status !== 'ready') return;
+    const map = mapInstanceRef.current;
+
+    if (previewMarkerRef.current) {
+      previewMarkerRef.current.remove();
+      previewMarkerRef.current = null;
+    }
+
+    if (!previewDestination?.coordinates) return;
+
+    const { lat, lng } = previewDestination.coordinates;
+    const el = document.createElement('div');
+    el.className = 'vazhikatti-preview-marker';
+    el.innerHTML = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="40" height="50" viewBox="0 0 38 48" style="display:block; filter: drop-shadow(0 4px 6px rgba(0,0,0,0.45));">
+        <path d="M19 46 C19 46 3 25 3 17 A16 16 0 0 1 35 17 C35 25 19 46 19 46 Z" fill="#4f46e5" stroke="#ffffff" stroke-width="2.5"/>
+        <circle cx="19" cy="17" r="7" fill="#ffffff"/>
+      </svg>
+    `;
+
+    previewMarkerRef.current = new maplibregl.Marker({
+      element: el,
+      anchor: 'bottom',
+    })
+      .setLngLat([lng, lat])
+      .addTo(map);
+
+    map.flyTo({
+      center: [lng, lat],
+      zoom: 14,
+      duration: 700,
+    });
+  }, [previewDestination, status]);
 
   // Synchronize Geoapify Multi-Stop Route Polyline
   useEffect(() => {

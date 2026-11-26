@@ -1447,8 +1447,11 @@ const GEOAPIFY_KEY = (process.env.GEOAPIFY_API_KEY || '37474d11d3de48b0a71f97304
 
 app.get('/api/places/autocomplete', async (req: Request, res: Response) => {
   const text = (req.query.text || req.query.q || '') as string;
-  const limit = (req.query.limit || '10') as string;
+  const rawLimit = parseInt(String(req.query.limit || '8'), 10);
+  const limit = String(Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 15) : 8);
   const filter = (req.query.filter || '') as string;
+  const lat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+  const lon = (req.query.lon ?? req.query.lng) !== undefined ? Number(req.query.lon ?? req.query.lng) : NaN;
 
   if (!text || text.trim().length < 2) {
     return res.json({ features: [] });
@@ -1458,8 +1461,12 @@ app.get('/api/places/autocomplete', async (req: Request, res: Response) => {
     const url = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
     url.searchParams.set('text', text.trim());
     url.searchParams.set('limit', limit);
+    url.searchParams.set('lang', 'en');
     url.searchParams.set('apiKey', GEOAPIFY_KEY);
     if (filter) url.searchParams.set('filter', filter);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      url.searchParams.set('bias', `proximity:${lon},${lat}`);
+    }
 
     const apiRes = await fetch(url.toString());
     const data = await apiRes.json();
