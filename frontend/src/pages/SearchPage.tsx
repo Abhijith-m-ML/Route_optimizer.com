@@ -11,12 +11,12 @@ import {
   ArrowLeft, 
   ArrowUpRight,
   Loader2, 
-  Globe2
+  Globe2,
+  Folder,
+  Plus
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import { CONTINENTS_DATA } from '../data/continentDestinations';
-import type { ContinentCategory } from '../data/continentDestinations';
 import type { Destination, TripCollection } from '../types';
 import { 
   getSearchHistory, 
@@ -27,7 +27,7 @@ import {
 import type { SearchHistoryItem } from '../services/searchHistoryService';
 import { geoapifyAutocomplete } from '../services/geoapifyService';
 import { trackPlaceSearch } from '../services/analyticsService';
-import { loadLocalTrips, fetchUserTrips, saveLocalTrips } from '../services/tripService';
+import { loadLocalTrips, fetchUserTrips, saveLocalTrips, createUserTrip } from '../services/tripService';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
 import { AddToFileModal } from '../components/Trips/AddToFileModal';
 import { MyTripsModal } from '../components/Trips/MyTripsModal';
@@ -35,6 +35,23 @@ import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
 import { SettingsModal } from '../components/Navigation/SettingsModal';
 import { Toast } from '../components/Toast';
 import type { ToastMessage } from '../components/Toast';
+
+const COLLECTION_CARD_THEMES = [
+  { gradientClass: 'from-amber-600 via-orange-600 to-amber-800', glowColor: 'shadow-amber-600/30' },
+  { gradientClass: 'from-emerald-600 via-teal-600 to-emerald-800', glowColor: 'shadow-emerald-600/30' },
+  { gradientClass: 'from-blue-600 via-indigo-600 to-blue-800', glowColor: 'shadow-blue-600/30' },
+  { gradientClass: 'from-rose-600 via-pink-600 to-rose-800', glowColor: 'shadow-rose-600/30' },
+  { gradientClass: 'from-cyan-600 via-blue-600 to-teal-800', glowColor: 'shadow-cyan-600/30' },
+  { gradientClass: 'from-purple-600 via-fuchsia-600 to-purple-800', glowColor: 'shadow-purple-600/30' },
+];
+
+function getCollectionCardTheme(tripId: string) {
+  let hash = 0;
+  for (let i = 0; i < tripId.length; i++) {
+    hash = (hash * 31 + tripId.charCodeAt(i)) >>> 0;
+  }
+  return COLLECTION_CARD_THEMES[hash % COLLECTION_CARD_THEMES.length];
+}
 
 export const SearchPage: React.FC = () => {
   const { user } = useAuth();
@@ -53,8 +70,8 @@ export const SearchPage: React.FC = () => {
   const searchAbortRef = useRef<AbortController | null>(null);
   const latestRequestIdRef = useRef<number>(0);
 
-  // Continent selection state
-  const [selectedContinent, setSelectedContinent] = useState<ContinentCategory | null>(null);
+  // Selected user trip collection state
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
 
   // Search history state
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() => {
@@ -81,15 +98,41 @@ export const SearchPage: React.FC = () => {
     setToast({ ...toastMsg, id });
   };
 
-  // Synchronize remote trips for user
-  useEffect(() => {
-    fetchUserTrips(userId, user?.token).then((remoteTrips) => {
+  // Synchronize remote trips for user on mount, focus, visibility change & online reconnect
+  const syncUserTrips = useCallback(async () => {
+    try {
+      const remoteTrips = await fetchUserTrips(userId, user?.token);
       if (Array.isArray(remoteTrips)) {
         setTrips(remoteTrips);
         saveLocalTrips(remoteTrips, userId);
       }
-    });
+    } catch {}
   }, [userId, user?.token]);
+
+  useEffect(() => {
+    setTrips(loadLocalTrips(userId));
+    syncUserTrips();
+
+    const handleFocus = () => syncUserTrips();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncUserTrips();
+    };
+    const handleOnline = () => syncUserTrips();
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [userId, syncUserTrips]);
+
+  const selectedCollection = useMemo(() => {
+    if (!selectedCollectionId) return null;
+    return trips.find((t) => t.id === selectedCollectionId) || null;
+  }, [trips, selectedCollectionId]);
 
   // Load user search history when userId changes
   useEffect(() => {
@@ -205,9 +248,9 @@ export const SearchPage: React.FC = () => {
     const value = e.target.value;
     setSearchQuery(value);
 
-    // If continent filter was active, clear it when user starts typing a custom search
-    if (selectedContinent && value.trim()) {
-      setSelectedContinent(null);
+    // If collection filter was active, clear it when user starts typing a custom search
+    if (selectedCollectionId && value.trim()) {
+      setSelectedCollectionId(null);
     }
 
     if (searchTimeoutRef.current) {
@@ -258,12 +301,12 @@ export const SearchPage: React.FC = () => {
     setHasSearched(false);
     setIsSearching(false);
     setSearchError(null);
-    setSelectedContinent(null);
+    setSelectedCollectionId(null);
   };
 
-  // Select a continent to browse
-  const handleSelectContinent = (continent: ContinentCategory) => {
-    setSelectedContinent(continent);
+  // Select a trip collection to browse
+  const handleSelectCollection = (collection: TripCollection) => {
+    setSelectedCollectionId(collection.id);
     setSearchQuery('');
     setSearchResults([]);
     setHasSearched(false);
@@ -273,7 +316,7 @@ export const SearchPage: React.FC = () => {
   // Click history item
   const handleSelectHistoryItem = (item: SearchHistoryItem) => {
     setSearchQuery(item.query);
-    setSelectedContinent(null);
+    setSelectedCollectionId(null);
     executeSearch(item.query, true);
   };
 
@@ -343,16 +386,16 @@ export const SearchPage: React.FC = () => {
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
               Search
             </h1>
-            {selectedContinent && (
+            {selectedCollection && (
               <button
                 type="button"
-                onClick={() => setSelectedContinent(null)}
+                onClick={() => setSelectedCollectionId(null)}
                 className={`text-xs font-bold flex items-center gap-1 px-2.5 py-1 rounded-xl transition ${
                   isDark ? 'text-indigo-400 hover:bg-slate-800' : 'text-indigo-600 hover:bg-slate-100'
                 }`}
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>All Continents</span>
+                <span>All Collections</span>
               </button>
             )}
           </div>
@@ -500,105 +543,156 @@ export const SearchPage: React.FC = () => {
           </section>
         )}
 
-        {/* VIEW 2: Continent Destination Filter View (when a user taps a continent) */}
-        {!hasSearched && selectedContinent && (
-          <section className="space-y-4 animate-fade-in" aria-label={`${selectedContinent.name} Destinations`}>
-            {/* Continent Hero Banner */}
-            <div
-              className={`p-5 rounded-3xl bg-gradient-to-tr ${selectedContinent.gradientClass} text-white shadow-xl relative overflow-hidden`}
-            >
-              <div className="relative z-10 max-w-md">
-                <span className="text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-md inline-block mb-2">
-                  Continent
-                </span>
-                <h2 className="text-2xl sm:text-3xl font-black tracking-tight">
-                  {selectedContinent.name}
-                </h2>
-                <p className="text-xs sm:text-sm text-white/90 mt-1 leading-relaxed">
-                  {selectedContinent.description}
-                </p>
-              </div>
-
-              {/* Stylized continent watermark SVG */}
-              <div className="absolute -right-6 -bottom-6 w-36 h-36 opacity-20 pointer-events-none">
-                <svg viewBox="0 0 100 100" className="w-full h-full fill-white">
-                  <path d={selectedContinent.svgPath} />
-                </svg>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between pt-1">
-              <h3 className="text-sm sm:text-base font-bold tracking-tight">
-                Top Destinations in {selectedContinent.name} ({selectedContinent.destinations.length})
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSelectedContinent(null)}
-                className="text-xs font-bold text-indigo-400 hover:text-indigo-300"
+        {/* VIEW 2: Selected Trip Collection Destinations View */}
+        {!hasSearched && selectedCollection && (() => {
+          const collectionTheme = getCollectionCardTheme(selectedCollection.id);
+          const collectionStops = selectedCollection.stops || [];
+          return (
+            <section className="space-y-4 animate-fade-in" aria-label={`${selectedCollection.name} Places`}>
+              {/* Collection Hero Banner */}
+              <div
+                className={`p-5 rounded-3xl bg-gradient-to-tr ${collectionTheme.gradientClass} text-white shadow-xl relative overflow-hidden`}
               >
-                Back to All
-              </button>
-            </div>
+                <div className="relative z-10 max-w-md">
+                  <span className="text-[10px] font-extrabold uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-md inline-block mb-2">
+                    Trip Collection
+                  </span>
+                  <h2 className="text-2xl sm:text-3xl font-black tracking-tight">
+                    {selectedCollection.name}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/90 mt-1 leading-relaxed">
+                    {selectedCollection.description ||
+                      `${collectionStops.length} ${collectionStops.length === 1 ? 'saved place' : 'saved places'} • ${selectedCollection.travelMode || 'DRIVING'}`}
+                  </p>
+                </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {selectedContinent.destinations.map((dest) => (
-                <DestinationCard
-                  key={dest.id}
-                  destination={dest}
-                  isDark={isDark}
-                  onAddToFile={() => handleOpenAddToFile(dest)}
-                  onViewOnMap={() => handleViewOnMap(dest)}
-                />
-              ))}
-            </div>
-          </section>
-        )}
+                {/* Watermark Folder Icon */}
+                <div className="absolute -right-4 -bottom-4 opacity-20 pointer-events-none">
+                  <Folder className="w-32 h-32 text-white" strokeWidth={1.5} />
+                </div>
+              </div>
 
-        {/* VIEW 3: Default Overview (Browse destinations & Search history) */}
-        {!hasSearched && !selectedContinent && (
+              <div className="flex items-center justify-between pt-1">
+                <h3 className="text-sm sm:text-base font-bold tracking-tight">
+                  Saved Places in {selectedCollection.name} ({collectionStops.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCollectionId(null)}
+                  className="text-xs font-bold text-indigo-400 hover:text-indigo-300"
+                >
+                  Back to All
+                </button>
+              </div>
+
+              {collectionStops.length === 0 ? (
+                <div
+                  className={`p-8 text-center rounded-3xl border ${
+                    isDark ? 'bg-slate-900/40 border-slate-800 text-slate-400' : 'bg-white border-slate-200 text-slate-500 shadow-xs'
+                  }`}
+                >
+                  <Folder className="w-8 h-8 mx-auto mb-2 opacity-40" />
+                  <p className="text-sm font-bold text-slate-300 dark:text-slate-200">No places saved in this collection yet</p>
+                  <p className="text-xs opacity-80 mt-1">
+                    Use the search bar above to find places and add them to "{selectedCollection.name}".
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  {collectionStops.map((dest) => (
+                    <DestinationCard
+                      key={dest.id}
+                      destination={dest}
+                      isDark={isDark}
+                      onAddToFile={() => handleOpenAddToFile(dest)}
+                      onViewOnMap={() => handleViewOnMap(dest)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
+        {/* VIEW 3: Default Overview (My Trip Collections & Search history) */}
+        {!hasSearched && !selectedCollection && (
           <>
-            {/* Section: Browse destinations (6 Continents) */}
-            <section className="space-y-3" aria-label="Browse destinations">
+            {/* Section: My Trip Collections (User's Saved Collections) */}
+            <section className="space-y-3" aria-label="My Trip Collections">
               <div className="flex items-center justify-between">
                 <h2 className="text-base sm:text-lg font-bold tracking-tight">
-                  Browse destinations
+                  My Trip Collections
                 </h2>
-                <span className="text-xs text-slate-400 font-medium">6 Continents</span>
+                <span className="text-xs text-slate-400 font-medium">
+                  {trips.length} {trips.length === 1 ? 'Collection' : 'Collections'}
+                </span>
               </div>
 
-              {/* Two-column grid on mobile, 3 cols on tablet */}
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
-                {CONTINENTS_DATA.map((continent) => (
+              {trips.length === 0 ? (
+                <div
+                  data-testid="empty-collections-state"
+                  className={`p-7 text-center rounded-3xl border ${
+                    isDark ? 'bg-slate-900/40 border-slate-800 text-slate-300' : 'bg-white border-slate-200 text-slate-700 shadow-xs'
+                  }`}
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center mx-auto mb-3">
+                    <Folder className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-sm font-bold">No trip collections yet</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Create your first trip and start exploring.
+                  </p>
                   <button
-                    key={continent.id}
                     type="button"
-                    onClick={() => handleSelectContinent(continent)}
-                    className={`relative p-3.5 sm:p-4 rounded-3xl bg-gradient-to-tr ${continent.gradientClass} text-white shadow-md ${continent.glowColor} hover:shadow-lg active:scale-95 transition-all duration-200 text-left overflow-hidden group flex flex-col justify-between min-h-[115px] sm:min-h-[130px] border border-white/10`}
+                    onClick={() => setIsCreateTripOpen(true)}
+                    data-testid="empty-create-trip-btn"
+                    className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold shadow transition active:scale-95"
                   >
-                    {/* Background Silhouette */}
-                    <div className="absolute -right-3 -bottom-3 w-16 h-16 sm:w-20 sm:h-20 opacity-25 group-hover:scale-110 transition-transform duration-300 pointer-events-none">
-                      <svg viewBox="0 0 100 100" className="w-full h-full fill-white">
-                        <path d={continent.svgPath} />
-                      </svg>
-                    </div>
-
-                    <div className="relative z-10">
-                      <span className="text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/20 backdrop-blur-xs inline-block">
-                        {continent.destinations.length} Places
-                      </span>
-                    </div>
-
-                    <div className="relative z-10 mt-auto">
-                      <h3 className="font-black text-sm sm:text-base tracking-tight leading-tight">
-                        {continent.name}
-                      </h3>
-                      <p className="text-[10px] text-white/80 line-clamp-1 mt-0.5">
-                        Explore
-                      </p>
-                    </div>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Create Trip</span>
                   </button>
-                ))}
-              </div>
+                </div>
+              ) : (
+                /* Two-column grid on mobile, 3 cols on tablet */
+                <div
+                  data-testid="trip-collections-grid"
+                  className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4"
+                >
+                  {trips.map((trip) => {
+                    const cardTheme = getCollectionCardTheme(trip.id);
+                    const stopsCount = trip.stops?.length || 0;
+                    return (
+                      <button
+                        key={trip.id}
+                        type="button"
+                        onClick={() => handleSelectCollection(trip)}
+                        data-testid="trip-collection-card"
+                        className={`relative p-3.5 sm:p-4 rounded-3xl bg-gradient-to-tr ${cardTheme.gradientClass} text-white shadow-md ${cardTheme.glowColor} hover:shadow-lg active:scale-95 transition-all duration-200 text-left overflow-hidden group flex flex-col justify-between min-h-[115px] sm:min-h-[130px] border border-white/10`}
+                      >
+                        {/* Background Folder Icon */}
+                        <div className="absolute -right-2 -bottom-2 opacity-25 group-hover:scale-110 transition-transform duration-300 pointer-events-none">
+                          <Folder className="w-16 h-16 sm:w-18 sm:h-18 text-white" strokeWidth={1.6} />
+                        </div>
+
+                        <div className="relative z-10">
+                          <span className="text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/20 backdrop-blur-xs inline-block">
+                            {stopsCount} {stopsCount === 1 ? 'Place' : 'Places'}
+                          </span>
+                        </div>
+
+                        <div className="relative z-10 mt-auto">
+                          <h3 className="font-black text-sm sm:text-base tracking-tight leading-tight line-clamp-2">
+                            {trip.name}
+                          </h3>
+                          <p className="text-[10px] text-white/80 line-clamp-1 mt-0.5">
+                            Explore
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
 
             {/* Section: Search history (Recent searches) */}
@@ -732,22 +826,18 @@ export const SearchPage: React.FC = () => {
         isOpen={isCreateTripOpen}
         onClose={() => setIsCreateTripOpen(false)}
         onSubmit={async (data) => {
-          const newTrip: TripCollection = {
-            id: 'trip_' + Date.now(),
-            userId,
-            name: data.name,
-            description: data.description || '',
-            travelMode: 'DRIVING',
-            stops: [],
-            isOptimized: false,
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          };
-          const next = [newTrip, ...trips];
-          setTrips(next);
-          saveLocalTrips(next, userId);
-          setIsCreateTripOpen(false);
-          showToast({ type: 'success', title: `Created "${newTrip.name}"!` });
+          try {
+            const newTrip = await createUserTrip(
+              { name: data.name, description: data.description || '', travelMode: 'DRIVING' },
+              userId,
+              user?.token
+            );
+            setTrips((prev) => [newTrip, ...prev.filter((t) => t.id !== newTrip.id)]);
+            setIsCreateTripOpen(false);
+            showToast({ type: 'success', title: `Created "${newTrip.name}"!` });
+          } catch (err: any) {
+            showToast({ type: 'warning', title: err?.message || 'Failed to create trip collection' });
+          }
         }}
         existingTripNames={existingTripNames}
         isEditing={false}
