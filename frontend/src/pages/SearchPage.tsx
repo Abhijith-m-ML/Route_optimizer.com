@@ -12,7 +12,10 @@ import {
   Globe2,
   Folder,
   Plus,
-  Check
+  Check,
+  LocateFixed,
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -24,7 +27,7 @@ import {
   clearSearchHistory 
 } from '../services/searchHistoryService';
 import type { SearchHistoryItem } from '../services/searchHistoryService';
-import { geoapifyAutocomplete } from '../services/geoapifyService';
+import { geoapifyAutocomplete, geoapifyReverseGeocode } from '../services/geoapifyService';
 import { trackPlaceSearch } from '../services/analyticsService';
 import { loadLocalTrips, fetchUserTrips, saveLocalTrips, createUserTrip, updateUserTrip } from '../services/tripService';
 import { hasDuplicateStop, findDuplicateStop, deduplicateStops } from '../utils/placeMatching';
@@ -35,6 +38,15 @@ import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
 import { SettingsModal } from '../components/Navigation/SettingsModal';
 import { Toast } from '../components/Toast';
 import type { ToastMessage } from '../components/Toast';
+
+type LocationAccessStatus =
+  | 'checking'
+  | 'granted'
+  | 'prompt'
+  | 'denied'
+  | 'unavailable'
+  | 'timeout'
+  | 'unsupported';
 
 const COLLECTION_CARD_THEMES = [
   { gradientClass: 'from-amber-600 via-orange-600 to-amber-800', glowColor: 'shadow-amber-600/30' },
@@ -66,6 +78,9 @@ export const SearchPage: React.FC = () => {
   const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationStatus, setLocationStatus] = useState<LocationAccessStatus>('checking');
+  const [locationStatusMsg, setLocationStatusMsg] = useState<string | null>(null);
+  const [isLocatingCurrent, setIsLocatingCurrent] = useState<boolean>(false);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const latestRequestIdRef = useRef<number>(0);
@@ -141,26 +156,70 @@ export const SearchPage: React.FC = () => {
     setSearchHistory(getSearchHistory(userId));
   }, [userId]);
 
-  // Acquire user's current location silently if already permitted for local ranking bias
+  // Check geolocation support, permission state, and device GPS availability
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
-    const requestLoc = () => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setLocationStatus('unsupported');
+      setLocationStatusMsg('Geolocation is not supported on this browser or device.');
+      return;
+    }
+
+    let permStatusObj: PermissionStatus | null = null;
+    const probePosition = () => {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          setLocationStatus('granted');
+          setLocationStatusMsg(null);
         },
-        () => {},
-        { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 }
+        (err) => {
+          if (err.code === 1) {
+            setLocationStatus('denied');
+            setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
+          } else if (err.code === 2) {
+            setLocationStatus('unavailable');
+            setLocationStatusMsg('Device location services appear to be turned off. Please turn on GPS and tap Retry.');
+          } else if (err.code === 3) {
+            setLocationStatus('timeout');
+            setLocationStatusMsg('Location request timed out. Check your GPS signal and tap Retry.');
+          }
+        },
+        { enableHighAccuracy: false, timeout: 6000, maximumAge: 120000 }
       );
     };
+
     if (navigator.permissions?.query) {
       navigator.permissions
         .query({ name: 'geolocation' })
         .then((perm) => {
-          if (perm.state === 'granted') requestLoc();
+          permStatusObj = perm;
+          const applyPerm = () => {
+            if (perm.state === 'granted') {
+              // Do not assume granted browser permission means device GPS is enabled
+              probePosition();
+            } else if (perm.state === 'denied') {
+              setLocationStatus('denied');
+              setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
+            } else {
+              setLocationStatus('prompt');
+              setLocationStatusMsg(null);
+            }
+          };
+          applyPerm();
+          perm.onchange = applyPerm;
         })
-        .catch(() => {});
+        .catch(() => {
+          setLocationStatus('prompt');
+        });
+    } else {
+      setLocationStatus('prompt');
     }
+
+    return () => {
+      if (permStatusObj) {
+        permStatusObj.onchange = null;
+      }
+    };
   }, []);
 
   // Derive geographic ranking bias from active collection stops, user location, or other trips
@@ -310,6 +369,116 @@ export const SearchPage: React.FC = () => {
   const handleExitCollection = () => {
     handleClearInput();
     setSelectedCollectionId(null);
+  };
+
+  // Fetch fresh GPS coordinates and reverse-geocode via Geoapify proxy
+  const resolveCurrentLocationDestination = useCallback((): Promise<Destination | null> => {
+    return new Promise((resolve) => {
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setLocationStatus('unsupported');
+        setLocationStatusMsg('Geolocation is not supported on this browser or device.');
+        resolve(null);
+        return;
+      }
+
+      setIsLocatingCurrent(true);
+      setLocationStatusMsg(null);
+
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          const { latitude, longitude } = pos.coords;
+          setUserCoords({ lat: latitude, lng: longitude });
+          setLocationStatus('granted');
+          setLocationStatusMsg(null);
+
+          let placeName = 'Current Location';
+          let address = `${latitude.toFixed(5)}°, ${longitude.toFixed(5)}°`;
+          let shortAddress = address;
+          let city: string | undefined;
+          let state: string | undefined;
+          let country: string | undefined;
+
+          try {
+            const rev = await geoapifyReverseGeocode(latitude, longitude);
+            if (rev) {
+              placeName = rev.name && rev.name !== 'Selected Location' ? rev.name : (rev.city || 'Current Location');
+              address = rev.address || address;
+              shortAddress = rev.shortAddress || [rev.city, rev.state, rev.country].filter(Boolean).join(', ') || address;
+              city = rev.city;
+              state = rev.state;
+              country = rev.country;
+            }
+          } catch {}
+
+          setIsLocatingCurrent(false);
+          resolve({
+            id: `geo_curr_${latitude.toFixed(4)}_${longitude.toFixed(4)}`,
+            placeId: `curr_${latitude.toFixed(4)}_${longitude.toFixed(4)}`,
+            name: placeName,
+            originalName: placeName,
+            isCurrentLocation: true,
+            address,
+            shortAddress,
+            city,
+            state,
+            country,
+            description: 'Current GPS Location',
+            coordinates: { lat: latitude, lng: longitude },
+            category: 'modern',
+            rating: 5.0,
+            reviewsCount: 1,
+            typicalVisitDurationMinutes: 30,
+            photoUrl: '',
+            tags: ['Current Location', 'GPS'],
+          });
+        },
+        (err) => {
+          setIsLocatingCurrent(false);
+          if (err.code === 1) {
+            setLocationStatus('denied');
+            setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
+          } else if (err.code === 2) {
+            setLocationStatus('unavailable');
+            setLocationStatusMsg('Device location services appear to be turned off. Please turn on GPS and tap Retry.');
+          } else if (err.code === 3) {
+            setLocationStatus('timeout');
+            setLocationStatusMsg('Location request timed out. Check your GPS signal and tap Retry.');
+          } else {
+            setLocationStatus('unavailable');
+            setLocationStatusMsg('Could not retrieve your current location. Please try again.');
+          }
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+      );
+    });
+  }, []);
+
+  const handleEnableOrRetryLocation = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isLocatingCurrent) return;
+    const dest = await resolveCurrentLocationDestination();
+    if (dest) {
+      showToast({ type: 'success', title: 'Location enabled' });
+    }
+  };
+
+  const handleSelectCurrentLocation = async () => {
+    if (isLocatingCurrent) return;
+    if (locationStatus === 'unsupported') return;
+    const dest = await resolveCurrentLocationDestination();
+    if (!dest) return;
+    navigate('/dashboard', {
+      state: { previewDestination: dest },
+    });
+  };
+
+  const handleAddCurrentLocationToCollection = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isLocatingCurrent || addingDestId) return;
+    const dest = await resolveCurrentLocationDestination();
+    if (!dest) return;
+    await handleDirectAddToCollection(dest, e);
   };
 
   // Directly add a search suggestion into the currently opened collection (no modal)
@@ -518,7 +687,155 @@ export const SearchPage: React.FC = () => {
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 space-y-7">
+      <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+        {/* Always-Visible First Suggestion: Current Location */}
+        <section aria-label="Current Location Option">
+          {(() => {
+            const isLocationError =
+              locationStatus === 'denied' ||
+              locationStatus === 'unavailable' ||
+              locationStatus === 'timeout' ||
+              locationStatus === 'unsupported';
+            const hasCurrentLocInCollection = Boolean(
+              selectedCollection &&
+                userCoords &&
+                selectedCollection.stops?.some(
+                  (s) =>
+                    s.isCurrentLocation ||
+                    (Math.abs(s.coordinates.lat - userCoords.lat) < 0.001 &&
+                      Math.abs(s.coordinates.lng - userCoords.lng) < 0.001)
+                )
+            );
+
+            return (
+              <div
+                data-testid="current-location-suggestion"
+                onClick={() => {
+                  if (locationStatus !== 'unsupported') {
+                    handleSelectCurrentLocation();
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if ((e.key === 'Enter' || e.key === ' ') && locationStatus !== 'unsupported') {
+                    e.preventDefault();
+                    handleSelectCurrentLocation();
+                  }
+                }}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-2xl border transition-colors cursor-pointer ${
+                  isLocationError
+                    ? isDark
+                      ? 'bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/15 text-slate-100'
+                      : 'bg-amber-50 border-amber-200 hover:bg-amber-100/70 text-slate-900'
+                    : isDark
+                    ? 'bg-indigo-500/10 border-indigo-500/30 hover:bg-indigo-500/15 text-slate-100'
+                    : 'bg-indigo-50/80 border-indigo-200 hover:bg-indigo-100/70 text-slate-900'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <div
+                    className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                      isLocationError
+                        ? 'bg-amber-500/20 text-amber-500'
+                        : 'bg-emerald-500/20 text-emerald-500'
+                    }`}
+                  >
+                    {isLocatingCurrent ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : isLocationError ? (
+                      <AlertCircle className="w-4 h-4" />
+                    ) : (
+                      <LocateFixed className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-bold truncate leading-snug">
+                        Current Location
+                      </p>
+                      <span
+                        className={`text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${
+                          isLocationError
+                            ? 'bg-amber-500/20 text-amber-500'
+                            : 'bg-emerald-500/20 text-emerald-500'
+                        }`}
+                      >
+                        GPS
+                      </span>
+                    </div>
+                    <p
+                      data-testid="current-location-status-text"
+                      className={`text-xs mt-0.5 line-clamp-2 ${
+                        isDark ? 'text-slate-300' : 'text-slate-600'
+                      }`}
+                    >
+                      {isLocatingCurrent
+                        ? 'Obtaining your current GPS position...'
+                        : locationStatusMsg
+                        ? locationStatusMsg
+                        : selectedCollection
+                        ? `Use GPS to add your current location to "${selectedCollection.name}"`
+                        : 'Use your device GPS position'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {isLocatingCurrent ? (
+                    <span className="text-[11px] font-semibold text-emerald-500">Locating...</span>
+                  ) : locationStatus === 'denied' || locationStatus === 'unavailable' || locationStatus === 'timeout' ? (
+                    <button
+                      type="button"
+                      onClick={handleEnableOrRetryLocation}
+                      data-testid="retry-location-btn"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-xs transition active:scale-95"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Retry</span>
+                    </button>
+                  ) : locationStatus === 'prompt' || locationStatus === 'checking' ? (
+                    <button
+                      type="button"
+                      onClick={handleEnableOrRetryLocation}
+                      data-testid="enable-location-btn"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition active:scale-95"
+                    >
+                      <LocateFixed className="w-3 h-3" />
+                      <span>Enable Location</span>
+                    </button>
+                  ) : locationStatus === 'granted' && selectedCollection ? (
+                    hasCurrentLocInCollection ? (
+                      <span
+                        data-testid="current-location-added-badge"
+                        onClick={(e) => e.stopPropagation()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>Added</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={Boolean(addingDestId)}
+                        onClick={handleAddCurrentLocationToCollection}
+                        data-testid="current-location-add-btn"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Add</span>
+                      </button>
+                    )
+                  ) : locationStatus === 'granted' ? (
+                    <ArrowUpRight
+                      className={`w-4 h-4 ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
         {/* VIEW 1: Google Maps-Style Compact Live Autocomplete Suggestions */}
         {hasSearched && (
           <section className="space-y-2 animate-fade-in" aria-label="Search Suggestions">

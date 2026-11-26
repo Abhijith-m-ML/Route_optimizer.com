@@ -329,14 +329,17 @@ export async function geoapifyReverseGeocode(
 
   const apiKey = getGeoapifyApiKey();
   try {
-    const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&apiKey=${apiKey}`;
-    let res: Response;
+    let res: Response | null = null;
     try {
-      res = await fetch(url);
-      if (!res.ok) throw new Error(`Direct status: ${res.status}`);
+      res = await fetch(`/api/places/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}`);
+      if (!res.ok) res = null;
     } catch {
-      // Backend proxy fallback
-      res = await fetch(`/api/places/reverse?lat=${lat}&lon=${lng}`);
+      res = null;
+    }
+
+    if (!res) {
+      const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&apiKey=${apiKey}`;
+      res = await fetch(url);
     }
 
     if (!res.ok) {
