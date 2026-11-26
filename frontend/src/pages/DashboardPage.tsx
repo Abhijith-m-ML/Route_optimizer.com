@@ -6,7 +6,7 @@ import { Sidebar } from '../components/Sidebar/Sidebar';
 import { InteractiveMap } from '../components/Map/InteractiveMap';
 import { Toast } from '../components/Toast';
 import type { ToastMessage } from '../components/Toast';
-import type { Destination, SelectedStop, TravelMode, SharedTripData, TripCollection } from '../types';
+import type { Destination, SelectedStop, TravelMode, SharedTripData, TripCollection, AllTripsPreferences, GlobalStartPoint } from '../types';
 import { calculateRouteMetrics, optimizeRouteStops } from '../utils/routeOptimizer';
 import { findDuplicateStop, deduplicateStops } from '../utils/placeMatching';
 import { reverseGeocodeCoords } from '../services/placesService';
@@ -19,7 +19,10 @@ import {
   createUserTrip,
   updateUserTrip,
   deleteUserTrip,
-  saveTripToStorage
+  saveTripToStorage,
+  loadLocalAllTripsPreferences,
+  saveLocalAllTripsPreferences,
+  saveAllTripsPreferences,
 } from '../services/tripService';
 import { SharedTripPreviewModal } from '../components/SharedTripPreviewModal';
 import { ShareDialog } from '../components/ShareDialog';
@@ -63,6 +66,18 @@ function clearPendingSyncTrip(tripId: string, userId: string) {
   } catch {}
 }
 
+function queuePendingSyncPrefs(prefs: AllTripsPreferences, userId: string) {
+  try {
+    localStorage.setItem(`vazhikatti_pending_prefs_sync_${userId}`, JSON.stringify(prefs));
+  } catch {}
+}
+
+function clearPendingSyncPrefs(userId: string) {
+  try {
+    localStorage.removeItem(`vazhikatti_pending_prefs_sync_${userId}`);
+  } catch {}
+}
+
 export const DashboardPage: React.FC = () => {
   const { user } = useAuth();
   const { isDark } = useTheme();
@@ -75,6 +90,10 @@ export const DashboardPage: React.FC = () => {
   // -------------------------------------------------------------
   const [trips, setTrips] = useState<TripCollection[]>(() => {
     return loadLocalTrips(userId);
+  });
+
+  const [allTripsPrefs, setAllTripsPrefs] = useState<AllTripsPreferences>(() => {
+    return loadLocalAllTripsPreferences(userId);
   });
 
   const [activeTripId, setActiveTripId] = useState<string | 'ALL'>('ALL');
@@ -130,6 +149,10 @@ export const DashboardPage: React.FC = () => {
           }
           return prev;
         });
+        const remotePrefs = loadLocalAllTripsPreferences(userId);
+        setAllTripsPrefs((prev) =>
+          JSON.stringify(remotePrefs) !== JSON.stringify(prev) ? remotePrefs : prev
+        );
         setAutoSaveStatus('saved');
       }
     } catch {
@@ -142,25 +165,35 @@ export const DashboardPage: React.FC = () => {
     try {
       const key = `vazhikatti_pending_sync_${userId}`;
       const raw = localStorage.getItem(key);
-      if (!raw) return;
-      const list: TripCollection[] = JSON.parse(raw);
-      if (!Array.isArray(list) || list.length === 0) return;
+      if (raw) {
+        const list: TripCollection[] = JSON.parse(raw);
+        if (Array.isArray(list) && list.length > 0) {
+          for (const trip of list) {
+            try {
+              await updateUserTrip(
+                trip.id,
+                {
+                  name: trip.name,
+                  description: trip.description,
+                  stops: trip.stops,
+                  travelMode: trip.travelMode,
+                  isOptimized: trip.isOptimized,
+                },
+                userId,
+                user?.token
+              );
+              clearPendingSyncTrip(trip.id, userId);
+            } catch {}
+          }
+        }
+      }
 
-      for (const trip of list) {
+      const prefsRaw = localStorage.getItem(`vazhikatti_pending_prefs_sync_${userId}`);
+      if (prefsRaw) {
         try {
-          await updateUserTrip(
-            trip.id,
-            {
-              name: trip.name,
-              description: trip.description,
-              stops: trip.stops,
-              travelMode: trip.travelMode,
-              isOptimized: trip.isOptimized,
-            },
-            userId,
-            user?.token
-          );
-          clearPendingSyncTrip(trip.id, userId);
+          const pendingPrefs: AllTripsPreferences = JSON.parse(prefsRaw);
+          await saveAllTripsPreferences(pendingPrefs, userId, user?.token);
+          clearPendingSyncPrefs(userId);
         } catch {}
       }
       setAutoSaveStatus('saved');
@@ -171,6 +204,7 @@ export const DashboardPage: React.FC = () => {
   useEffect(() => {
     const local = loadLocalTrips(userId);
     setTrips(local);
+    setAllTripsPrefs(loadLocalAllTripsPreferences(userId));
     setActiveTripId('ALL');
     setActiveStopId(null);
 
@@ -296,10 +330,44 @@ export const DashboardPage: React.FC = () => {
 
   const currentStops: SelectedStop[] = useMemo(() => {
     if (activeTripId === 'ALL') {
-      return trips.flatMap((t) => t.stops || []);
+      const rawStops: SelectedStop[] = trips.flatMap((t) =>
+        (t.stops || []).map((s) => ({ ...s, sourceTripId: t.id }))
+      );
+
+      if (rawStops.length === 0) return [];
+
+      let ordered = rawStops;
+      if (allTripsPrefs.allTripsOrder && allTripsPrefs.allTripsOrder.length > 0) {
+        const remaining = [...rawStops];
+        const arranged: SelectedStop[] = [];
+        for (const ref of allTripsPrefs.allTripsOrder) {
+          const matchIdx = remaining.findIndex(
+            (s) => s.sourceTripId === ref.tripId && s.id === ref.stopId
+          );
+          if (matchIdx !== -1) {
+            arranged.push(remaining.splice(matchIdx, 1)[0]);
+          }
+        }
+        ordered = [...arranged, ...remaining];
+      }
+
+      const gs = allTripsPrefs.globalStart;
+      if (gs) {
+        const startIdx = ordered.findIndex(
+          (s) => s.sourceTripId === gs.tripId && s.id === gs.stopId
+        );
+        if (startIdx > 0) {
+          const next = [...ordered];
+          const [startStop] = next.splice(startIdx, 1);
+          next.unshift(startStop);
+          return next;
+        }
+      }
+
+      return ordered;
     }
     return activeTrip?.stops || [];
-  }, [activeTripId, activeTrip, trips]);
+  }, [activeTripId, activeTrip, trips, allTripsPrefs]);
 
   // Alias for backward compatibility with component interfaces and tests
   const stops = currentStops;
@@ -308,7 +376,7 @@ export const DashboardPage: React.FC = () => {
   const tripTitle: string = activeTripId === 'ALL' ? 'All Trips' : activeTrip?.name || 'All Trips';
   const isOptimized: boolean = activeTrip
     ? Boolean(activeTrip.isOptimized)
-    : trips.length > 0 && trips.some((t) => (t.stops?.length || 0) >= 2 && Boolean(t.isOptimized));
+    : Boolean(allTripsPrefs.allTripsOptimized);
 
   // Live route metrics
   const metrics = useMemo(() => {
@@ -317,6 +385,63 @@ export const DashboardPage: React.FC = () => {
 
   // Existing trip names for case-insensitive duplicate validation
   const existingTripNames = useMemo(() => trips.map((t) => t.name), [trips]);
+
+  // Persist All Trips preferences (global starting point & combined route order) locally and to backend
+  const persistAllTripsPrefs = useCallback(
+    (nextPrefs: AllTripsPreferences) => {
+      const stamped: AllTripsPreferences = {
+        ...nextPrefs,
+        updatedAt: nextPrefs.updatedAt || new Date().toISOString(),
+      };
+      setAllTripsPrefs(stamped);
+      saveLocalAllTripsPreferences(stamped, userId);
+
+      setIsSaving(true);
+      isSavingRef.current = true;
+      setAutoSaveStatus('saving');
+
+      saveAllTripsPreferences(stamped, userId, user?.token)
+        .then(() => {
+          const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          setLastSavedAt(timeStr);
+          setAutoSaveStatus('saved');
+          clearPendingSyncPrefs(userId);
+        })
+        .catch(() => {
+          setAutoSaveStatus('offline');
+          queuePendingSyncPrefs(stamped, userId);
+        })
+        .finally(() => {
+          setIsSaving(false);
+          isSavingRef.current = false;
+        });
+    },
+    [userId, user?.token]
+  );
+
+  // Safely reset global starting point if the referenced trip or stop was deleted
+  useEffect(() => {
+    const gs = allTripsPrefs.globalStart;
+    if (!gs || trips.length === 0) return;
+
+    const totalStops = trips.reduce((sum, t) => sum + (t.stops?.length || 0), 0);
+    if (totalStops === 0) return;
+
+    const stillExists = trips.some(
+      (t) => t.id === gs.tripId && t.stops?.some((s) => s.id === gs.stopId)
+    );
+    if (!stillExists) {
+      const filteredOrder = allTripsPrefs.allTripsOrder?.filter(
+        (item) => !(item.tripId === gs.tripId && item.stopId === gs.stopId)
+      );
+      persistAllTripsPrefs({
+        globalStart: null,
+        allTripsOrder: filteredOrder,
+        allTripsOptimized: false,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  }, [trips, allTripsPrefs.globalStart, allTripsPrefs.allTripsOrder, persistAllTripsPrefs]);
 
   // Helper to persist updated trip list locally and remotely (Immediate UI update + auto-save to cloud)
   const persistTripUpdates = useCallback(
@@ -497,6 +622,20 @@ export const DashboardPage: React.FC = () => {
         isOptimized: false,
         updatedAt: new Date().toISOString(),
       });
+      if (
+        allTripsPrefs.globalStart?.tripId === ownerTrip.id &&
+        allTripsPrefs.globalStart?.stopId === id
+      ) {
+        const filteredOrder = allTripsPrefs.allTripsOrder?.filter(
+          (item) => !(item.tripId === ownerTrip.id && item.stopId === id)
+        );
+        persistAllTripsPrefs({
+          globalStart: null,
+          allTripsOrder: filteredOrder,
+          allTripsOptimized: false,
+          updatedAt: new Date().toISOString(),
+        });
+      }
       if (activeStopId === id) setActiveStopId(null);
       if (target) {
         showToast({
@@ -605,7 +744,7 @@ export const DashboardPage: React.FC = () => {
     });
   };
 
-  const handleSetAsStart = (index: number) => {
+  const handleSetAsStart = (index: number, tripId?: string, stopId?: string) => {
     if (activeTrip) {
       if (index <= 0 || index >= activeTrip.stops.length) return;
       const reordered = [...activeTrip.stops];
@@ -628,58 +767,101 @@ export const DashboardPage: React.FC = () => {
       return;
     }
 
-    if (index < 0 || index >= currentStops.length) return;
-    const targetStop = currentStops[index];
+    // All Trips view: set global starting point without mutating individual trip collections
+    const targetStop =
+      (tripId && stopId
+        ? currentStops.find((s) => s.sourceTripId === tripId && s.id === stopId)
+        : undefined) || currentStops[index];
     if (!targetStop) return;
 
-    const ownerTrip = trips.find((t) => t.stops?.some((s) => s.id === targetStop.id));
-    if (!ownerTrip) return;
+    const resolvedTripId =
+      tripId ||
+      targetStop.sourceTripId ||
+      trips.find((t) => t.stops?.some((s) => s.id === targetStop.id))?.id;
+    if (!resolvedTripId) return;
 
-    const stopIdxInTrip = ownerTrip.stops.findIndex((s) => s.id === targetStop.id);
-    if (stopIdxInTrip <= 0) return;
+    const nextStart: GlobalStartPoint = { tripId: resolvedTripId, stopId: targetStop.id };
+    let nextOrder = allTripsPrefs.allTripsOrder ? [...allTripsPrefs.allTripsOrder] : undefined;
+    if (nextOrder) {
+      nextOrder = [
+        nextStart,
+        ...nextOrder.filter((item) => !(item.tripId === nextStart.tripId && item.stopId === nextStart.stopId)),
+      ];
+    }
 
-    const reordered = [...ownerTrip.stops];
-    const [chosenStart] = reordered.splice(stopIdxInTrip, 1);
-    reordered.unshift(chosenStart);
-
-    const updated = calculateRouteMetrics(reordered, ownerTrip.travelMode);
-    persistTripUpdates({
-      ...ownerTrip,
-      stops: updated.enrichedStops,
-      isOptimized: false,
+    persistAllTripsPrefs({
+      globalStart: nextStart,
+      allTripsOrder: nextOrder,
+      allTripsOptimized: false,
       updatedAt: new Date().toISOString(),
     });
 
     showToast({
       type: 'success',
       title: 'Starting Place Set',
-      description: `"${chosenStart.name}" is now the starting place for "${ownerTrip.name}".`,
+      description: `"${targetStop.name}" is now the global starting point for All Trips.`,
     });
   };
 
-  const handleSetAsStartById = (id: string) => {
-    const ownerTrip = activeTrip || trips.find((t) => t.stops?.some((s) => s.id === id));
-    if (!ownerTrip) return;
-    const idx = ownerTrip.stops.findIndex((s) => s.id === id);
-    if (idx > 0) {
-      const reordered = [...ownerTrip.stops];
-      const [chosenStart] = reordered.splice(idx, 1);
-      reordered.unshift(chosenStart);
+  const handleSetAsStartById = (id: string, sourceTripId?: string) => {
+    if (activeTrip) {
+      const idx = activeTrip.stops.findIndex((s) => s.id === id);
+      if (idx > 0) {
+        const reordered = [...activeTrip.stops];
+        const [chosenStart] = reordered.splice(idx, 1);
+        reordered.unshift(chosenStart);
 
-      const updated = calculateRouteMetrics(reordered, ownerTrip.travelMode);
-      persistTripUpdates({
-        ...ownerTrip,
-        stops: updated.enrichedStops,
-        isOptimized: false,
-        updatedAt: new Date().toISOString(),
-      });
+        const updated = calculateRouteMetrics(reordered, activeTrip.travelMode);
+        persistTripUpdates({
+          ...activeTrip,
+          stops: updated.enrichedStops,
+          isOptimized: false,
+          updatedAt: new Date().toISOString(),
+        });
 
-      showToast({
-        type: 'success',
-        title: 'Starting Place Set',
-        description: `"${chosenStart.name}" is now the starting place for "${ownerTrip.name}".`,
-      });
+        showToast({
+          type: 'success',
+          title: 'Starting Place Set',
+          description: `"${chosenStart.name}" is now the starting place for "${activeTrip.name}".`,
+        });
+      }
+      return;
     }
+
+    // All Trips view: set global starting point without mutating individual trip collections
+    const targetStop =
+      (sourceTripId
+        ? currentStops.find((s) => s.sourceTripId === sourceTripId && s.id === id)
+        : undefined) || currentStops.find((s) => s.id === id);
+    if (!targetStop) return;
+
+    const resolvedTripId =
+      sourceTripId ||
+      targetStop.sourceTripId ||
+      trips.find((t) => t.stops?.some((s) => s.id === id))?.id;
+    if (!resolvedTripId) return;
+
+    const nextStart: GlobalStartPoint = { tripId: resolvedTripId, stopId: targetStop.id };
+    let nextOrder = allTripsPrefs.allTripsOrder ? [...allTripsPrefs.allTripsOrder] : undefined;
+    if (nextOrder) {
+      nextOrder = [
+        nextStart,
+        ...nextOrder.filter((item) => !(item.tripId === nextStart.tripId && item.stopId === nextStart.stopId)),
+      ];
+    }
+
+    persistAllTripsPrefs({
+      globalStart: nextStart,
+      allTripsOrder: nextOrder,
+      allTripsOptimized: false,
+      updatedAt: new Date().toISOString(),
+    });
+
+    showToast({
+      type: 'success',
+      title: 'Starting Place Set',
+      description: `"${targetStop.name}" is now the global starting point for All Trips.`,
+    });
   };
 
   const handleRenameStop = (id: string, newName: string) => {
@@ -756,51 +938,41 @@ export const DashboardPage: React.FC = () => {
       return;
     }
 
-    // In All Trips view: find trips with at least 2 stops
-    const eligibleTrips = trips.filter((t) => (t.stops?.length || 0) >= 2);
-    if (eligibleTrips.length === 0) {
+    // In All Trips view: optimize combined route starting from the global starting point
+    // without moving stops between individual trip collections
+    if (currentStops.length < 2) {
       showToast({
         type: 'warning',
         title: 'Cannot Optimize',
-        description: 'Add at least 2 destinations to a trip to optimize your route.',
+        description: 'Add at least 2 destinations across your trips to optimize the combined route.',
       });
       return;
     }
 
-    let totalSavedKm = 0;
-    let totalSavedMins = 0;
-    let lastTripName = '';
-    const nextTrips = trips.map((t) => {
-      if ((t.stops?.length || 0) < 2) return t;
-      const result = optimizeRouteStops(t.stops, t.travelMode);
-      totalSavedKm += Number(result.savedDistanceKm) || 0;
-      totalSavedMins += Number(result.savedDurationMinutes) || 0;
-      lastTripName = t.name;
-      return {
-        ...t,
-        stops: result.optimizedStops,
-        isOptimized: true,
-        updatedAt: new Date().toISOString(),
-      };
-    });
+    const result = optimizeRouteStops(currentStops, travelMode);
+    const optimizedOrder: GlobalStartPoint[] = result.optimizedStops
+      .filter((s) => Boolean(s.sourceTripId))
+      .map((s) => ({ tripId: s.sourceTripId!, stopId: s.id }));
 
-    setTrips(nextTrips);
-    saveLocalTrips(nextTrips, userId);
-    for (const ut of nextTrips) {
-      if ((ut.stops?.length || 0) >= 2) {
-        updateUserTrip(ut.id, { stops: ut.stops, isOptimized: true }, userId, user?.token);
-      }
-    }
+    const originStop = result.optimizedStops[0];
+    const preservedStart: GlobalStartPoint | null =
+      originStop?.sourceTripId
+        ? { tripId: originStop.sourceTripId, stopId: originStop.id }
+        : allTripsPrefs.globalStart;
+
+    persistAllTripsPrefs({
+      globalStart: preservedStart,
+      allTripsOrder: optimizedOrder,
+      allTripsOptimized: true,
+      updatedAt: new Date().toISOString(),
+    });
 
     showToast({
       type: 'success',
-      title: 'Route Optimized!',
-      description:
-        eligibleTrips.length === 1
-          ? `Saved ~${totalSavedKm.toFixed(1)} km and ~${totalSavedMins} mins in "${lastTripName}".`
-          : `Optimized ${eligibleTrips.length} trips! Saved ~${totalSavedKm.toFixed(1)} km and ~${totalSavedMins} mins.`,
+      title: 'All Trips Route Optimized!',
+      description: `Optimized ${currentStops.length} stops starting from "${originStop?.name || 'Start'}" (saved ~${result.savedDistanceKm} km & ~${result.savedDurationMinutes} mins).`,
     });
-    trackRouteOptimized({ stopsCount: eligibleTrips.reduce((acc, t) => acc + (t.stops?.length || 0), 0), travelMode: 'mixed' });
+    trackRouteOptimized({ stopsCount: currentStops.length, travelMode });
   };
 
   const handleReverseRoute = () => {
@@ -830,8 +1002,7 @@ export const DashboardPage: React.FC = () => {
       return;
     }
 
-    const eligibleTrips = trips.filter((t) => (t.stops?.length || 0) >= 2);
-    if (eligibleTrips.length === 0) {
+    if (currentStops.length < 2) {
       showToast({
         type: 'warning',
         title: 'Cannot Invert Route',
@@ -840,25 +1011,20 @@ export const DashboardPage: React.FC = () => {
       return;
     }
 
-    const nextTrips = trips.map((t) => {
-      if ((t.stops?.length || 0) < 2) return t;
-      const reversed = [...t.stops].reverse();
-      const updated = calculateRouteMetrics(reversed, t.travelMode);
-      return {
-        ...t,
-        stops: updated.enrichedStops,
-        isOptimized: false,
-        updatedAt: new Date().toISOString(),
-      };
-    });
+    const reversed = [...currentStops].reverse();
+    const reversedOrder: GlobalStartPoint[] = reversed
+      .filter((s) => Boolean(s.sourceTripId))
+      .map((s) => ({ tripId: s.sourceTripId!, stopId: s.id }));
+    const newStartStop = reversed[0];
 
-    setTrips(nextTrips);
-    saveLocalTrips(nextTrips, userId);
-    for (const ut of nextTrips) {
-      if ((ut.stops?.length || 0) >= 2) {
-        updateUserTrip(ut.id, { stops: ut.stops, isOptimized: false }, userId, user?.token);
-      }
-    }
+    persistAllTripsPrefs({
+      globalStart: newStartStop?.sourceTripId
+        ? { tripId: newStartStop.sourceTripId, stopId: newStartStop.id }
+        : null,
+      allTripsOrder: reversedOrder,
+      allTripsOptimized: false,
+      updatedAt: new Date().toISOString(),
+    });
 
     showToast({
       type: 'info',
@@ -1039,6 +1205,17 @@ export const DashboardPage: React.FC = () => {
       await deleteUserTrip(deletingTrip.id, userId, user?.token);
       const remaining = trips.filter((t) => t.id !== deletingTrip.id);
       setTrips(remaining);
+      if (allTripsPrefs.globalStart?.tripId === deletingTrip.id) {
+        const filteredOrder = allTripsPrefs.allTripsOrder?.filter(
+          (item) => item.tripId !== deletingTrip.id
+        );
+        persistAllTripsPrefs({
+          globalStart: null,
+          allTripsOrder: filteredOrder,
+          allTripsOptimized: false,
+          updatedAt: new Date().toISOString(),
+        });
+      }
       if (activeTripId === deletingTrip.id) {
         setActiveTripId(remaining[0]?.id || 'ALL');
       }

@@ -52,7 +52,7 @@ export interface InteractiveMapProps {
   travelMode?: TravelMode;
   onSelectStop?: (id: string) => void;
   onRemoveStop?: (id: string) => void;
-  onSetAsStart?: (id: string) => void;
+  onSetAsStart?: (id: string, sourceTripId?: string) => void;
 }
 
 /**
@@ -275,7 +275,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
         startBtn.onclick = () => {
           popupRef.current?.remove();
           popupRef.current = null;
-          onSetAsStart(stop.id);
+          onSetAsStart(stop.id, stop.sourceTripId);
         };
         leftActions.appendChild(startBtn);
       }
@@ -612,7 +612,10 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     });
 
     // 2. Create or update markers with updated sequential numbering
+    const seenStopIds = new Set<string>();
     stops.forEach((stop, index) => {
+      if (seenStopIds.has(stop.id)) return;
+      seenStopIds.add(stop.id);
       const isSelected = stop.id === activeStopId;
       const isFirst = index === 0;
       const isLast = index === stops.length - 1;
@@ -1287,7 +1290,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onSetAsStart(mobileSelectedStop.stop.id);
+                        onSetAsStart(mobileSelectedStop.stop.id, mobileSelectedStop.stop.sourceTripId);
                         setMobileSelectedStop(null);
                         userClickedStopIdRef.current = null;
                       }}

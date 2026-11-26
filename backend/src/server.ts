@@ -21,6 +21,8 @@ import {
   loadLegacyTripsFromDb,
   saveLegacyTripToDb,
   deleteLegacyTripFromDb,
+  loadUserPreferencesFromDb,
+  saveUserPreferencesToDb,
 } from './db.js';
 
 dotenv.config();
@@ -55,6 +57,7 @@ const DATA_FILE = path.join(DATA_DIR, 'trips_data.json');
 const USERS_FILE = path.join(DATA_DIR, 'users_data.json');
 const SHARED_TRIPS_FILE = path.join(DATA_DIR, 'shared_trips.json');
 const TRIPS_COLLECTIONS_FILE = path.join(DATA_DIR, 'trips_collections.json');
+const USER_PREFS_FILE = path.join(DATA_DIR, 'user_preferences.json');
 
 // Atomic and safe JSON write utility to prevent corruption on abrupt shutdowns
 function atomicWriteJson(filePath: string, data: any) {
@@ -120,6 +123,19 @@ export interface UserRecord {
   authProvider?: 'password' | 'google' | 'linked';
   emailVerified?: boolean;
   updatedAt?: string;
+}
+
+export interface GlobalStartPoint {
+  tripId: string;
+  stopId: string;
+}
+
+export interface UserPreferencesRecord {
+  userId: string;
+  globalStart: GlobalStartPoint | null;
+  allTripsOrder?: GlobalStartPoint[];
+  allTripsOptimized?: boolean;
+  updatedAt: string;
 }
 
 export interface VerifiedGoogleUser {
@@ -427,6 +443,29 @@ function persistSharedTrips(trips: Map<string, SharedTripRecord>) {
 
 export const sharedTripsMap = loadPersistedSharedTrips();
 
+function loadPersistedUserPreferences(): Map<string, UserPreferencesRecord> {
+  const loaded = new Map<string, UserPreferencesRecord>();
+  if (fs.existsSync(USER_PREFS_FILE)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(USER_PREFS_FILE, 'utf-8'));
+      for (const [k, v] of Object.entries(data)) {
+        loaded.set(k, v as UserPreferencesRecord);
+      }
+    } catch {}
+  }
+  return loaded;
+}
+
+function persistUserPreferences(prefsMap: Map<string, UserPreferencesRecord>) {
+  try {
+    atomicWriteJson(USER_PREFS_FILE, Object.fromEntries(prefsMap));
+  } catch (err) {
+    console.error('[RouteWise DB] Failed to save user preferences:', err);
+  }
+}
+
+export const userPreferencesMap = loadPersistedUserPreferences();
+
 function loadPersistedTripCollections(): Map<string, TripRecord> {
   const merged = new Map<string, TripRecord>();
   const seedFile = path.join(__dirname, '..', 'trips_collections.seed.json');
@@ -503,6 +542,7 @@ export async function bootstrapDatabase(): Promise<void> {
     const dbCollections = await loadTripCollectionsFromDb();
     const dbShared = await loadSharedTripsFromDb();
     const dbLegacy = await loadLegacyTripsFromDb();
+    const dbPrefs = await loadUserPreferencesFromDb();
 
     console.log(`[RouteWise DB] Connected to PostgreSQL. Found ${dbUsers.size} users, ${dbCollections.size} collections, ${dbShared.size} shared trips in DB.`);
 
@@ -550,6 +590,17 @@ export async function bootstrapDatabase(): Promise<void> {
     } else if (savedTripsMap.size > 0) {
       for (const [k, v] of savedTripsMap) {
         await saveLegacyTripToDb(k, v);
+      }
+    }
+
+    // 5. User preferences sync
+    if (dbPrefs.size > 0) {
+      for (const [k, v] of dbPrefs) {
+        userPreferencesMap.set(k, v);
+      }
+    } else if (userPreferencesMap.size > 0) {
+      for (const [k, v] of userPreferencesMap) {
+        await saveUserPreferencesToDb(k, v);
       }
     }
 
@@ -1713,13 +1764,103 @@ app.get('/api/user-trips', (req: Request, res: Response) => {
 
     userTrips.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
+    // Resolve user preferences (All Trips global start & order) across any matching userId aliases
+    let allTripsPreferences: UserPreferencesRecord | null = null;
+    for (const uid of validUserIds) {
+      const candidate = userPreferencesMap.get(uid);
+      if (candidate) {
+        if (!allTripsPreferences || new Date(candidate.updatedAt).getTime() > new Date(allTripsPreferences.updatedAt).getTime()) {
+          allTripsPreferences = candidate;
+        }
+      }
+    }
+
     return res.json({
       success: true,
       trips: userTrips,
       totalTrips: userTrips.length,
+      allTripsPreferences,
     });
   } catch (err: any) {
     return res.status(500).json({ error: err.message || 'Failed to fetch user trips' });
+  }
+});
+
+// GET /api/user-trips/preferences - Fetch All Trips preferences for current user
+app.get('/api/user-trips/preferences', (req: Request, res: Response) => {
+  try {
+    const user = resolveRequestUser(req);
+    const rawUserId = user?.uid || (req.query.userId as string) || 'default';
+    const matchedUser = user || Array.from(usersMap.values()).find(
+      u => u.uid === rawUserId ||
+           (u.email && u.email.toLowerCase() === String(rawUserId).toLowerCase()) ||
+           (u.username && u.username.toLowerCase() === String(rawUserId).toLowerCase())
+    );
+    const validUserIds = new Set<string>([rawUserId]);
+    if (matchedUser) {
+      if (matchedUser.uid) validUserIds.add(matchedUser.uid);
+      if (matchedUser.email) validUserIds.add(matchedUser.email);
+      if (matchedUser.username) validUserIds.add(matchedUser.username);
+    }
+
+    let prefs: UserPreferencesRecord | null = null;
+    for (const uid of validUserIds) {
+      const candidate = userPreferencesMap.get(uid);
+      if (candidate && (!prefs || new Date(candidate.updatedAt).getTime() > new Date(prefs.updatedAt).getTime())) {
+        prefs = candidate;
+      }
+    }
+
+    return res.json({
+      success: true,
+      preferences: prefs || {
+        userId: rawUserId,
+        globalStart: null,
+        allTripsOptimized: false,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to load preferences' });
+  }
+});
+
+// PUT /api/user-trips/preferences - Save All Trips global start & combined route preferences
+app.put('/api/user-trips/preferences', (req: Request, res: Response) => {
+  try {
+    const user = resolveRequestUser(req);
+    const userId = user?.uid || req.body?.userId || 'default';
+    const { globalStart, allTripsOrder, allTripsOptimized } = req.body || {};
+
+    const normalizedGlobalStart: GlobalStartPoint | null =
+      globalStart && typeof globalStart.tripId === 'string' && typeof globalStart.stopId === 'string'
+        ? { tripId: globalStart.tripId, stopId: globalStart.stopId }
+        : null;
+
+    const normalizedOrder: GlobalStartPoint[] | undefined = Array.isArray(allTripsOrder)
+      ? allTripsOrder.filter(
+          (item: any) => item && typeof item.tripId === 'string' && typeof item.stopId === 'string'
+        ).map((item: any) => ({ tripId: item.tripId, stopId: item.stopId }))
+      : undefined;
+
+    const record: UserPreferencesRecord = {
+      userId,
+      globalStart: normalizedGlobalStart,
+      allTripsOrder: normalizedOrder,
+      allTripsOptimized: Boolean(allTripsOptimized),
+      updatedAt: new Date().toISOString(),
+    };
+
+    userPreferencesMap.set(userId, record);
+    persistUserPreferences(userPreferencesMap);
+    saveUserPreferencesToDb(userId, record).catch(() => {});
+
+    return res.json({
+      success: true,
+      preferences: record,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err.message || 'Failed to save preferences' });
   }
 });
 

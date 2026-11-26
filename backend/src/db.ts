@@ -1,6 +1,6 @@
 // @ts-ignore
 import pg from 'pg';
-import type { UserRecord, TripRecord, SharedTripRecord } from './server.js';
+import type { UserRecord, TripRecord, SharedTripRecord, UserPreferencesRecord } from './server.js';
 
 const { Pool } = pg;
 
@@ -144,6 +144,15 @@ export async function initDatabaseSchema(): Promise<void> {
         user_key VARCHAR(128) PRIMARY KEY,
         user_id VARCHAR(128),
         trip_data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      );
+    `);
+
+    // 5. User Preferences table (stores All Trips global starting point & combined route preferences)
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS user_preferences (
+        user_id VARCHAR(128) PRIMARY KEY,
+        preferences JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_at TIMESTAMPTZ DEFAULT NOW()
       );
     `);
@@ -513,6 +522,53 @@ export async function deleteLegacyTripFromDb(userKey: string): Promise<void> {
     await pool.query('DELETE FROM legacy_saved_trips WHERE user_key = $1', [userKey]);
   } catch (err: any) {
     console.error(`[RouteWise Postgres] Failed to delete legacy trip for ${userKey}:`, err.message);
+  }
+}
+
+/**
+ * Loads all user preferences from PostgreSQL into a Map.
+ */
+export async function loadUserPreferencesFromDb(): Promise<Map<string, UserPreferencesRecord>> {
+  const prefs = new Map<string, UserPreferencesRecord>();
+  if (!pool) return prefs;
+
+  try {
+    const res = await pool.query('SELECT user_id, preferences, updated_at FROM user_preferences');
+    for (const row of res.rows) {
+      const data = row.preferences || {};
+      prefs.set(row.user_id, {
+        userId: row.user_id,
+        globalStart: data.globalStart || null,
+        allTripsOrder: Array.isArray(data.allTripsOrder) ? data.allTripsOrder : undefined,
+        allTripsOptimized: Boolean(data.allTripsOptimized),
+        updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : (data.updatedAt || new Date().toISOString()),
+      });
+    }
+  } catch (err: any) {
+    console.error('[RouteWise Postgres] Failed to load user preferences from DB:', err.message);
+  }
+
+  return prefs;
+}
+
+/**
+ * Saves or updates a user's All Trips preferences in PostgreSQL.
+ */
+export async function saveUserPreferencesToDb(userId: string, prefs: UserPreferencesRecord): Promise<void> {
+  if (!pool) return;
+  try {
+    await pool.query(
+      `
+      INSERT INTO user_preferences (user_id, preferences, updated_at)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (user_id) DO UPDATE SET
+        preferences = EXCLUDED.preferences,
+        updated_at = NOW()
+      `,
+      [userId, JSON.stringify(prefs), prefs.updatedAt || new Date().toISOString()]
+    );
+  } catch (err: any) {
+    console.error(`[RouteWise Postgres] Failed to save user preferences for ${userId}:`, err.message);
   }
 }
 

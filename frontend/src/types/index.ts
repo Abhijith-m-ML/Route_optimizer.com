@@ -52,6 +52,7 @@ export interface Destination {
 
 export interface SelectedStop extends Destination {
   stopOrder: number;
+  sourceTripId?: string;
   customNotes?: string;
   customDurationMinutes?: number;
   distanceToNextKm?: number;
@@ -90,6 +91,18 @@ export interface TripCollection {
   isOptimized?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GlobalStartPoint {
+  tripId: string;
+  stopId: string;
+}
+
+export interface AllTripsPreferences {
+  globalStart: GlobalStartPoint | null;
+  allTripsOrder?: GlobalStartPoint[];
+  allTripsOptimized?: boolean;
+  updatedAt?: string;
 }
 
 export interface TripGroupedDestinations<T = SelectedStop> {

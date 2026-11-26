@@ -1,4 +1,4 @@
-import type { SelectedStop, TravelMode, SharedTripData, TripCollection } from '../types';
+import type { SelectedStop, TravelMode, SharedTripData, TripCollection, AllTripsPreferences } from '../types';
 import { db } from '../config/firebase';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { deduplicateStops } from '../utils/placeMatching';
@@ -17,6 +17,8 @@ const STORAGE_PREFIX = 'routewise_saved_trip_';
 const GLOBAL_STORAGE_KEY = 'routewise_saved_trip';
 const TRIPS_COLLECTIONS_PREFIX = 'routewise_user_trips_';
 const GLOBAL_TRIPS_COLLECTIONS_KEY = 'routewise_user_trips';
+const ALL_TRIPS_PREFS_PREFIX = 'routewise_all_trips_prefs_';
+const GLOBAL_ALL_TRIPS_PREFS_KEY = 'routewise_all_trips_prefs';
 
 /**
  * Checks if a given userId represents a genuine authenticated user account
@@ -692,6 +694,9 @@ export async function fetchUserTrips(userId?: string | null, token?: string | nu
 
           // If server returned trips (including empty [] for a brand new user), persist locally and return
           saveLocalTrips(cleanTrips, userId);
+          if (json.allTripsPreferences) {
+            saveLocalAllTripsPreferences(json.allTripsPreferences, userId);
+          }
           return cleanTrips;
         }
       }
@@ -1019,4 +1024,75 @@ export async function importSharedTripToUser(
   }
 
   throw new Error('Failed to import shared trip. Please check your connection and try again.');
+}
+
+/**
+ * Loads cached All Trips preferences (global starting point & combined route order) from localStorage
+ */
+export function loadLocalAllTripsPreferences(userId?: string | null): AllTripsPreferences {
+  try {
+    const isAuth = isExplicitAuthUser(userId);
+    const key = isAuth && userId ? `${ALL_TRIPS_PREFS_PREFIX}${userId.toLowerCase()}` : GLOBAL_ALL_TRIPS_PREFS_KEY;
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        globalStart:
+          parsed?.globalStart && typeof parsed.globalStart.tripId === 'string' && typeof parsed.globalStart.stopId === 'string'
+            ? { tripId: parsed.globalStart.tripId, stopId: parsed.globalStart.stopId }
+            : null,
+        allTripsOrder: Array.isArray(parsed?.allTripsOrder) ? parsed.allTripsOrder : undefined,
+        allTripsOptimized: Boolean(parsed?.allTripsOptimized),
+        updatedAt: parsed?.updatedAt,
+      };
+    }
+  } catch {}
+  return { globalStart: null, allTripsOptimized: false };
+}
+
+/**
+ * Saves All Trips preferences (global starting point & combined route order) to localStorage
+ */
+export function saveLocalAllTripsPreferences(prefs: AllTripsPreferences, userId?: string | null): void {
+  try {
+    const isAuth = isExplicitAuthUser(userId);
+    const key = isAuth && userId ? `${ALL_TRIPS_PREFS_PREFIX}${userId.toLowerCase()}` : GLOBAL_ALL_TRIPS_PREFS_KEY;
+    localStorage.setItem(key, JSON.stringify(prefs));
+  } catch {}
+}
+
+/**
+ * Persists All Trips preferences to backend & database for cross-device sync
+ */
+export async function saveAllTripsPreferences(
+  prefs: AllTripsPreferences,
+  userId?: string | null,
+  token?: string | null
+): Promise<AllTripsPreferences> {
+  saveLocalAllTripsPreferences(prefs, userId);
+
+  for (const backendUrl of getBackendCandidateUrls()) {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      const res = await fetch(`${backendUrl}/api/user-trips/preferences`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          ...prefs,
+          userId: userId || undefined,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.preferences) {
+          saveLocalAllTripsPreferences(json.preferences, userId);
+          return json.preferences as AllTripsPreferences;
+        }
+        return prefs;
+      }
+    } catch {}
+  }
+
+  throw new Error('Offline: preferences saved locally and queued for sync.');
 }

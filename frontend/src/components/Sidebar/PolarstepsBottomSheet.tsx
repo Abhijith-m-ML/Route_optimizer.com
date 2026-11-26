@@ -64,39 +64,56 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
   const { user } = useAuth();
   const { isDark } = useTheme();
 
-  // 3-position draggable snap state: 'collapsed' (~48px) | 'half' (~38vh default) | 'expanded' (~85vh)
+  // 3-position draggable snap state: 'collapsed' (~48px) | 'half' (~320px) | 'expanded' (~85vh)
   const [snapPosition, setSnapPosition] = useState<SheetSnapPosition>(initialPosition);
+  const [isActivelyDragging, setIsActivelyDragging] = useState(false);
   const [showStatsModal, setShowStatsModal] = useState(false);
 
   // Backward compatibility aliases for tests and external listeners
   const isExpanded = snapPosition === 'expanded';
-  const isCollapsed = snapPosition === 'collapsed';
+  const isCollapsed = snapPosition === 'collapsed' && !isActivelyDragging;
   const isHalf = snapPosition === 'half';
 
-  // High-performance drag refs (zero React re-renders during dragging)
+  // High-performance drag refs (zero React re-renders during pointer movement)
+  const DRAG_THRESHOLD_PX = 6;
+  const COLLAPSED_HEIGHT_PX = 48;
+  const HALF_HEIGHT_PX = 320;
   const dragStartYRef = useRef<number | null>(null);
+  const dragStartXRef = useRef<number | null>(null);
   const dragStartTimeRef = useRef<number>(0);
   const currentDragYRef = useRef<number>(0);
   const sheetRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef<boolean>(false);
+  const hasMovedBeyondThresholdRef = useRef<boolean>(false);
+  const justDraggedRef = useRef<boolean>(false);
   const rafIdRef = useRef<number | null>(null);
   const rafPendingRef = useRef<boolean>(false);
-  const baseTranslateYRef = useRef<number>(0);
-  const targetYRef = useRef<number>(0);
-  const sheetHeightRef = useRef<number>(0);
+  const baseHeightRef = useRef<number>(HALF_HEIGHT_PX);
+  const targetHeightRef = useRef<number>(HALF_HEIGHT_PX);
+  const maxHeightRef = useRef<number>(640);
 
-  // GPU translate3d values for the 3 snap positions
-  const getTransformForPosition = (pos: SheetSnapPosition) => {
+  const isInteractiveHeaderTarget = (target: EventTarget | null): boolean => {
+    if (!target || !(target instanceof Element)) return false;
+    if (target.closest('[data-drag-handle="true"]')) return false;
+    return Boolean(target.closest('button, a, input, select, textarea, [data-no-drag="true"]'));
+  };
+
+  // Dynamic height values for the 3 snap positions (bottom edge stays permanently anchored)
+  const getHeightForPosition = (pos: SheetSnapPosition) => {
     switch (pos) {
       case 'expanded':
-        return 'translate3d(0, 0px, 0)';
+        return 'calc(85dvh - env(safe-area-inset-bottom, 0px))';
       case 'half':
-        // Leaves ~38vh / ~320px visible above navigation
-        return 'translate3d(0, calc(100% - 320px), 0)';
+        return `${HALF_HEIGHT_PX}px`;
       case 'collapsed':
-        // Leaves ~48px visible (minimal handle bar)
-        return 'translate3d(0, calc(100% - 48px), 0)';
+        return `${COLLAPSED_HEIGHT_PX}px`;
     }
+  };
+
+  const getMaxSheetHeightPx = () => {
+    if (typeof window === 'undefined') return 640;
+    const vh = window.visualViewport?.height || window.innerHeight;
+    return Math.max(HALF_HEIGHT_PX + 80, Math.min(Math.round(vh * 0.85), vh - 72));
   };
 
   // Clean up any pending animation frame on unmount
@@ -108,9 +125,9 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
 
   const snapTo = (newPos: SheetSnapPosition) => {
     if (sheetRef.current) {
-      // Hardware-accelerated spring-like cubic bezier transition
-      sheetRef.current.style.transition = 'transform 0.35s cubic-bezier(0.16, 1, 0.3, 1)';
-      sheetRef.current.style.transform = getTransformForPosition(newPos);
+      // Hardware-accelerated spring-like cubic bezier transition on height (bottom stays anchored)
+      sheetRef.current.style.transition = 'height 0.35s cubic-bezier(0.16, 1, 0.3, 1)';
+      sheetRef.current.style.height = getHeightForPosition(newPos);
     }
     setSnapPosition(newPos);
     onPositionChange?.(newPos);
@@ -124,6 +141,10 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
   }, [forceSnapPosition]);
 
   const toggleExpand = () => {
+    if (justDraggedRef.current) {
+      justDraggedRef.current = false;
+      return;
+    }
     if (snapPosition === 'collapsed') {
       snapTo('half');
     } else if (isHalf) {
@@ -193,55 +214,74 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
     }
   };
 
-  // High-performance touch gesture drag handlers (direct GPU update via requestAnimationFrame)
+  // High-performance touch gesture drag handlers (height-based update via requestAnimationFrame)
   const handleTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    if (isInteractiveHeaderTarget(e.target)) return;
+
+    e.stopPropagation();
     dragStartYRef.current = e.touches[0].clientY;
+    dragStartXRef.current = e.touches[0].clientX;
     dragStartTimeRef.current = performance.now();
-    isDraggingRef.current = true;
+    currentDragYRef.current = 0;
+    isDraggingRef.current = false;
+    hasMovedBeyondThresholdRef.current = false;
+    maxHeightRef.current = getMaxSheetHeightPx();
 
     if (sheetRef.current) {
-      const totalH = sheetRef.current.offsetHeight;
-      sheetHeightRef.current = totalH;
-
-      if (snapPosition === 'expanded') {
-        baseTranslateYRef.current = 0;
-      } else if (snapPosition === 'half') {
-        baseTranslateYRef.current = Math.max(0, totalH - 320);
-      } else {
-        baseTranslateYRef.current = Math.max(0, totalH - 48);
-      }
-
-      // Kill CSS transition immediately on touch down so finger movement has 0ms delay
-      sheetRef.current.style.transition = 'none';
+      baseHeightRef.current = sheetRef.current.offsetHeight;
     }
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!isDraggingRef.current || dragStartYRef.current === null) return;
+    if (dragStartYRef.current === null) return;
+    e.stopPropagation();
+
     const currentY = e.touches[0].clientY;
+    const currentX = e.touches[0].clientX;
     const deltaY = currentY - dragStartYRef.current;
-    currentDragYRef.current = deltaY;
+    const deltaX = dragStartXRef.current !== null ? currentX - dragStartXRef.current : 0;
 
-    const totalH = sheetHeightRef.current || (sheetRef.current?.offsetHeight ?? 600);
-    const maxTranslate = Math.max(0, totalH - 48);
-
-    let targetY = baseTranslateYRef.current + deltaY;
-
-    // Apply natural rubber-band damping beyond outer bounds
-    if (targetY < 0) {
-      targetY = targetY * 0.25;
-    } else if (targetY > maxTranslate) {
-      targetY = maxTranslate + (targetY - maxTranslate) * 0.25;
+    if (!hasMovedBeyondThresholdRef.current) {
+      if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) {
+        return;
+      }
+      // Do not hijack predominantly horizontal gestures
+      if (Math.abs(deltaX) > Math.abs(deltaY)) {
+        dragStartYRef.current = null;
+        dragStartXRef.current = null;
+        return;
+      }
+      hasMovedBeyondThresholdRef.current = true;
+      isDraggingRef.current = true;
+      setIsActivelyDragging(true);
+      if (sheetRef.current) {
+        // Kill CSS transition only once drag threshold is crossed
+        sheetRef.current.style.transition = 'none';
+      }
     }
 
-    targetYRef.current = targetY;
+    currentDragYRef.current = deltaY;
 
-    // Direct GPU transform update on animation frame (0 React re-renders)
+    const maxH = maxHeightRef.current;
+    // Dragging upward (deltaY < 0) increases height; downward decreases height
+    let targetH = baseHeightRef.current - deltaY;
+
+    // Apply gentle rubber-band damping beyond outer bounds while keeping bottom anchored
+    if (targetH > maxH) {
+      targetH = maxH + (targetH - maxH) * 0.2;
+    } else if (targetH < COLLAPSED_HEIGHT_PX) {
+      targetH = Math.max(36, COLLAPSED_HEIGHT_PX - (COLLAPSED_HEIGHT_PX - targetH) * 0.2);
+    }
+
+    targetHeightRef.current = targetH;
+
+    // Direct height update on animation frame (0 React re-renders during movement)
     if (!rafPendingRef.current) {
       rafPendingRef.current = true;
       rafIdRef.current = requestAnimationFrame(() => {
         if (sheetRef.current && isDraggingRef.current) {
-          sheetRef.current.style.transform = `translate3d(0, ${targetYRef.current}px, 0)`;
+          sheetRef.current.style.height = `${targetHeightRef.current}px`;
         }
         rafPendingRef.current = false;
       });
@@ -249,66 +289,104 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!isDraggingRef.current || dragStartYRef.current === null) return;
+    if (dragStartYRef.current === null) return;
+    e.stopPropagation();
     if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
     rafPendingRef.current = false;
+
+    const didDrag = hasMovedBeyondThresholdRef.current;
+    const startY = dragStartYRef.current;
     isDraggingRef.current = false;
-
-    const endY = e.changedTouches[0]?.clientY ?? dragStartYRef.current;
-    const deltaY = endY - dragStartYRef.current;
-    const timeElapsed = Math.max(performance.now() - dragStartTimeRef.current, 1);
-
+    hasMovedBeyondThresholdRef.current = false;
     dragStartYRef.current = null;
+    dragStartXRef.current = null;
+    setIsActivelyDragging(false);
+
+    if (!didDrag) {
+      currentDragYRef.current = 0;
+      return;
+    }
+
+    justDraggedRef.current = true;
+    setTimeout(() => {
+      justDraggedRef.current = false;
+    }, 100);
+
+    const endY = e.changedTouches[0]?.clientY ?? startY;
+    const deltaY = endY - startY;
+    const timeElapsed = Math.max(performance.now() - dragStartTimeRef.current, 1);
     currentDragYRef.current = 0;
 
     finalizeDrag(deltaY, timeElapsed);
   };
 
+  const handleTouchCancel = () => {
+    if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+    rafPendingRef.current = false;
+    const didDrag = hasMovedBeyondThresholdRef.current;
+    isDraggingRef.current = false;
+    hasMovedBeyondThresholdRef.current = false;
+    dragStartYRef.current = null;
+    dragStartXRef.current = null;
+    currentDragYRef.current = 0;
+    setIsActivelyDragging(false);
+    if (didDrag) {
+      snapTo(snapPosition);
+    }
+  };
+
   // High-performance mouse gesture drag handlers (desktop & tablets)
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return; // Left button only
+    if (isInteractiveHeaderTarget(e.target)) return;
+
+    e.stopPropagation();
     dragStartYRef.current = e.clientY;
+    dragStartXRef.current = e.clientX;
     dragStartTimeRef.current = performance.now();
-    isDraggingRef.current = true;
+    currentDragYRef.current = 0;
+    isDraggingRef.current = false;
+    hasMovedBeyondThresholdRef.current = false;
+    maxHeightRef.current = getMaxSheetHeightPx();
 
     if (sheetRef.current) {
-      const totalH = sheetRef.current.offsetHeight;
-      sheetHeightRef.current = totalH;
-
-      if (snapPosition === 'expanded') {
-        baseTranslateYRef.current = 0;
-      } else if (snapPosition === 'half') {
-        baseTranslateYRef.current = Math.max(0, totalH - 320);
-      } else {
-        baseTranslateYRef.current = Math.max(0, totalH - 48);
-      }
-
-      sheetRef.current.style.transition = 'none';
+      baseHeightRef.current = sheetRef.current.offsetHeight;
     }
 
     const onMouseMove = (moveEv: MouseEvent) => {
-      if (!isDraggingRef.current || dragStartYRef.current === null) return;
+      if (dragStartYRef.current === null) return;
       const currentY = moveEv.clientY;
       const deltaY = currentY - dragStartYRef.current;
-      currentDragYRef.current = deltaY;
 
-      const totalH = sheetHeightRef.current || (sheetRef.current?.offsetHeight ?? 600);
-      const maxTranslate = Math.max(0, totalH - 48);
-
-      let targetY = baseTranslateYRef.current + deltaY;
-      if (targetY < 0) {
-        targetY = targetY * 0.25;
-      } else if (targetY > maxTranslate) {
-        targetY = maxTranslate + (targetY - maxTranslate) * 0.25;
+      if (!hasMovedBeyondThresholdRef.current) {
+        if (Math.abs(deltaY) < DRAG_THRESHOLD_PX) {
+          return;
+        }
+        hasMovedBeyondThresholdRef.current = true;
+        isDraggingRef.current = true;
+        setIsActivelyDragging(true);
+        if (sheetRef.current) {
+          sheetRef.current.style.transition = 'none';
+        }
       }
 
-      targetYRef.current = targetY;
+      currentDragYRef.current = deltaY;
+
+      const maxH = maxHeightRef.current;
+      let targetH = baseHeightRef.current - deltaY;
+      if (targetH > maxH) {
+        targetH = maxH + (targetH - maxH) * 0.2;
+      } else if (targetH < COLLAPSED_HEIGHT_PX) {
+        targetH = Math.max(36, COLLAPSED_HEIGHT_PX - (COLLAPSED_HEIGHT_PX - targetH) * 0.2);
+      }
+
+      targetHeightRef.current = targetH;
 
       if (!rafPendingRef.current) {
         rafPendingRef.current = true;
         rafIdRef.current = requestAnimationFrame(() => {
           if (sheetRef.current && isDraggingRef.current) {
-            sheetRef.current.style.transform = `translate3d(0, ${targetYRef.current}px, 0)`;
+            sheetRef.current.style.height = `${targetHeightRef.current}px`;
           }
           rafPendingRef.current = false;
         });
@@ -319,15 +397,28 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
       window.removeEventListener('mousemove', onMouseMove);
       window.removeEventListener('mouseup', onMouseUp);
 
-      if (!isDraggingRef.current || dragStartYRef.current === null) return;
+      if (dragStartYRef.current === null) return;
       if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
       rafPendingRef.current = false;
-      isDraggingRef.current = false;
 
-      const deltaY = upEv.clientY - dragStartYRef.current;
-      const timeElapsed = Math.max(performance.now() - dragStartTimeRef.current, 1);
+      const didDrag = hasMovedBeyondThresholdRef.current;
+      const startY = dragStartYRef.current;
+      isDraggingRef.current = false;
+      hasMovedBeyondThresholdRef.current = false;
       dragStartYRef.current = null;
+      dragStartXRef.current = null;
       currentDragYRef.current = 0;
+      setIsActivelyDragging(false);
+
+      if (!didDrag) return;
+
+      justDraggedRef.current = true;
+      setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 100);
+
+      const deltaY = upEv.clientY - startY;
+      const timeElapsed = Math.max(performance.now() - dragStartTimeRef.current, 1);
 
       finalizeDrag(deltaY, timeElapsed);
     };
@@ -346,7 +437,8 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
   // - HALF EXPANDED: 'h-[38vh] min-h-[290px] max-h-[350px]'
   // - FULLY COLLAPSED: 'h-[46px] sm:h-[48px] sm:h-[50px]'
   const getSnapHeightClass = () => {
-    return 'h-[85vh] h-[calc(85dvh-env(safe-area-inset-bottom,0px))] sm:h-[88dvh] max-h-[calc(100dvh-3.5rem-env(safe-area-inset-bottom,0px)-env(safe-area-inset-top,0px)-0.5rem)]';
+    // Keep max-h constraint while allowing dynamic height from 48px to 85vh anchored at bottom
+    return 'max-h-[calc(100dvh-3.5rem-env(safe-area-inset-bottom,0px)-env(safe-area-inset-top,0px)-0.5rem)]';
   };
 
   return (
@@ -361,27 +453,32 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
       }`}
       style={{
         bottom: 'calc(3.5rem + env(safe-area-inset-bottom, 0px))',
+        height: getHeightForPosition(snapPosition),
+        transform: 'translate3d(0, 0, 0)',
         boxShadow: isDark
           ? '0 -10px 40px -10px rgba(0, 0, 0, 0.7)'
           : '0 -10px 40px -10px rgba(0, 0, 0, 0.12)',
-        transform: getTransformForPosition(snapPosition),
-        transition: 'transform 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
+        transition: isActivelyDragging ? 'none' : 'height 0.35s cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >
       {/* ------------------------------------------------------------- */}
-      {/* Draggable Header Bar (Touch & Mouse Drag Handle Target) */}
+      {/* Draggable Top Header Section (Handle + Profile Row)           */}
       {/* ------------------------------------------------------------- */}
       <div
+        data-testid="bottom-sheet-header"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
         onMouseDown={handleMouseDown}
         className="w-full pt-2 pb-1.5 px-4 flex flex-col items-center justify-center cursor-grab active:cursor-grabbing select-none flex-shrink-0 touch-none"
+        style={{ touchAction: 'none' }}
         aria-label="Drag or tap to resize bottom sheet"
         aria-expanded={isExpanded}
       >
         {/* Pill handle bar */}
         <div
+          data-drag-handle="true"
           onClick={toggleExpand}
           className={`w-11 h-1.5 rounded-full transition-colors cursor-pointer ${
             isDark ? 'bg-slate-700 hover:bg-slate-500' : 'bg-slate-300 hover:bg-slate-400'
@@ -389,10 +486,13 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
         />
 
         {/* State-specific header navigation & label */}
-        {isCollapsed && (
+        {isCollapsed ? (
           /* FULLY COLLAPSED VIEW: Minimal indicator bar, reveals almost entire map */
           <div
-            onClick={() => snapTo('half')}
+            data-drag-handle="true"
+            onClick={() => {
+              if (!justDraggedRef.current) snapTo('half');
+            }}
             className="w-full flex items-center justify-between mt-1 text-xs font-bold cursor-pointer"
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -403,6 +503,70 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
               <ChevronUp className="w-3.5 h-3.5" />
             </div>
           </div>
+        ) : (
+          /* 1. User Profile Row (Part of Draggable Header Area) */
+          <div className="w-full sm:px-2 pt-2.5 pb-1 flex items-center gap-3.5">
+            {/* User Avatar */}
+            <div className="relative flex-shrink-0">
+              {user?.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={userDisplayName}
+                  className="w-13 h-13 sm:w-14 sm:h-14 rounded-full object-cover border-2 border-indigo-500/60 shadow-md pointer-events-none"
+                />
+              ) : (
+                <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 flex items-center justify-center text-white font-extrabold text-base shadow-md shadow-indigo-500/20">
+                  {userInitials}
+                </div>
+              )}
+              {onOpenEditProfile && (
+                <button
+                  type="button"
+                  onClick={onOpenEditProfile}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow hover:bg-indigo-500 transition touch-manipulation"
+                  title="Edit profile photo"
+                  aria-label="Edit photo"
+                >
+                  <Edit2 className="w-2.5 h-2.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Name & Origin Flag */}
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h3 className="font-extrabold text-base sm:text-lg tracking-tight truncate">
+                    {userDisplayName}
+                  </h3>
+                  {/* Country Flag Badge (India default for Vazhikatti) */}
+                  <span className="text-base select-none flex-shrink-0" title="India">
+                    🇮🇳
+                  </span>
+                </div>
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={onOpenSettings}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className={`p-2 rounded-xl transition flex-shrink-0 touch-manipulation ${
+                      isDark
+                        ? 'text-slate-400 hover:text-white hover:bg-slate-800'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
+                    }`}
+                    title="Settings & App Installation"
+                    aria-label="Settings"
+                    data-testid="bottom-sheet-settings-btn"
+                  >
+                    <Settings className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
@@ -411,70 +575,10 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
       {/* Content scroll is completely decoupled from drag gestures */}
       {/* ------------------------------------------------------------- */}
       <div 
-        className={`flex-1 overflow-y-auto px-4 sm:px-6 pb-6 pt-1 space-y-4 overscroll-contain ${
+        className={`flex-1 overflow-y-auto px-4 sm:px-6 pb-6 pt-2 space-y-4 overscroll-contain ${
           isCollapsed ? 'hidden' : 'block'
         }`}
       >
-        
-        {/* 1. User Profile Row (Avatar + Name) */}
-        <div className="flex items-center gap-3.5 pt-1">
-          {/* User Avatar */}
-          <div className="relative flex-shrink-0">
-            {user?.photoURL ? (
-              <img
-                src={user.photoURL}
-                alt={userDisplayName}
-                className="w-13 h-13 sm:w-14 sm:h-14 rounded-full object-cover border-2 border-indigo-500/60 shadow-md"
-              />
-            ) : (
-              <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-gradient-to-tr from-indigo-600 via-blue-600 to-cyan-400 flex items-center justify-center text-white font-extrabold text-base shadow-md shadow-indigo-500/20">
-                {userInitials}
-              </div>
-            )}
-            {onOpenEditProfile && (
-              <button
-                type="button"
-                onClick={onOpenEditProfile}
-                className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-indigo-600 text-white flex items-center justify-center shadow hover:bg-indigo-500 transition"
-                title="Edit profile photo"
-                aria-label="Edit photo"
-              >
-                <Edit2 className="w-2.5 h-2.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Name & Origin Flag */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 min-w-0">
-                <h3 className="font-extrabold text-base sm:text-lg tracking-tight truncate">
-                  {userDisplayName}
-                </h3>
-                {/* Country Flag Badge (India default for Vazhikatti) */}
-                <span className="text-base select-none flex-shrink-0" title="India">
-                  🇮🇳
-                </span>
-              </div>
-              {onOpenSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className={`p-2 rounded-xl transition flex-shrink-0 ${
-                    isDark
-                      ? 'text-slate-400 hover:text-white hover:bg-slate-800'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/70'
-                  }`}
-                  title="Settings & App Installation"
-                  aria-label="Settings"
-                  data-testid="bottom-sheet-settings-btn"
-                >
-                  <Settings className="w-5 h-5" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
 
         {/* 2. Main Action Buttons Row (Polarsteps Inspired) */}
         <div className="grid grid-cols-12 gap-2 pt-1">

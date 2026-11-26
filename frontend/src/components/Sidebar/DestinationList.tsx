@@ -11,7 +11,7 @@ interface DestinationListProps {
   onMoveDown: (index: number) => void;
   onRemove: (id: string) => void;
   onRenameStop?: (id: string, newName: string) => void;
-  onSetAsStart?: (index: number) => void;
+  onSetAsStart?: (index: number, tripId?: string, stopId?: string) => void;
   onUpdateDuration: (id: string, minutes: number) => void;
   onClearAll: () => void;
   onAddStop: (destination: Destination) => void;
@@ -190,10 +190,12 @@ export const DestinationList: React.FC<DestinationListProps> = ({
 
                 <div className="space-y-1">
                   {tripStops.map((stop) => {
-                    const originalIndex = stops.findIndex((s) => s.id === stop.id);
+                    const originalIndex = stops.findIndex(
+                      (s) => s.id === stop.id && (!s.sourceTripId || s.sourceTripId === trip.id)
+                    );
                     return (
                       <DestinationCard
-                        key={stop.id}
+                        key={`${trip.id}-${stop.id}`}
                         stop={stop}
                         index={originalIndex >= 0 ? originalIndex : 0}
                         totalStops={stops.length}
@@ -203,7 +205,7 @@ export const DestinationList: React.FC<DestinationListProps> = ({
                         onMoveDown={() => onMoveDown(originalIndex)}
                         onRemove={() => onRemove(stop.id)}
                         onRename={(newName) => onRenameStop?.(stop.id, newName)}
-                        onSetAsStart={() => onSetAsStart?.(originalIndex >= 0 ? originalIndex : 0)}
+                        onSetAsStart={() => onSetAsStart?.(originalIndex >= 0 ? originalIndex : 0, trip.id, stop.id)}
                         onUpdateDuration={(duration) => onUpdateDuration(stop.id, duration)}
                         travelMode={travelMode}
                       />

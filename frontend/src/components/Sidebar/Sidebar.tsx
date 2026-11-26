@@ -22,7 +22,7 @@ interface SidebarProps {
   onMoveDown: (index: number) => void;
   onRemoveStop: (id: string) => void;
   onRenameStop?: (id: string, newName: string) => void;
-  onSetAsStart?: (index: number) => void;
+  onSetAsStart?: (index: number, tripId?: string, stopId?: string) => void;
   onUpdateDuration: (id: string, minutes: number) => void;
   onClearAll: () => void;
   onOptimizeRoute: () => void;
