@@ -5,19 +5,18 @@ import {
   X, 
   Clock, 
   MapPin, 
-  Star, 
-  FolderPlus, 
   Compass, 
   ArrowLeft, 
   ArrowUpRight,
   Loader2, 
   Globe2,
   Folder,
-  Plus
+  Plus,
+  Check
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
-import type { Destination, TripCollection } from '../types';
+import type { Destination, SelectedStop, TripCollection } from '../types';
 import { 
   getSearchHistory, 
   addSearchHistory, 
@@ -27,9 +26,10 @@ import {
 import type { SearchHistoryItem } from '../services/searchHistoryService';
 import { geoapifyAutocomplete } from '../services/geoapifyService';
 import { trackPlaceSearch } from '../services/analyticsService';
-import { loadLocalTrips, fetchUserTrips, saveLocalTrips, createUserTrip } from '../services/tripService';
+import { loadLocalTrips, fetchUserTrips, saveLocalTrips, createUserTrip, updateUserTrip } from '../services/tripService';
+import { hasDuplicateStop, findDuplicateStop, deduplicateStops } from '../utils/placeMatching';
+import { calculateRouteMetrics } from '../utils/routeOptimizer';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
-import { AddToFileModal } from '../components/Trips/AddToFileModal';
 import { MyTripsModal } from '../components/Trips/MyTripsModal';
 import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
 import { SettingsModal } from '../components/Navigation/SettingsModal';
@@ -72,6 +72,8 @@ export const SearchPage: React.FC = () => {
 
   // Selected user trip collection state
   const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
+  const selectedCollectionIdRef = useRef<string | null>(null);
+  const [addingDestId, setAddingDestId] = useState<string | null>(null);
 
   // Search history state
   const [searchHistory, setSearchHistory] = useState<SearchHistoryItem[]>(() => {
@@ -82,10 +84,6 @@ export const SearchPage: React.FC = () => {
   const [trips, setTrips] = useState<TripCollection[]>(() => {
     return loadLocalTrips(userId);
   });
-
-  // Add to File Modal state
-  const [activeDestinationForFile, setActiveDestinationForFile] = useState<Destination | null>(null);
-  const [isAddToFileOpen, setIsAddToFileOpen] = useState(false);
 
   // Other Navigation Modals
   const [isMyTripsOpen, setIsMyTripsOpen] = useState(false);
@@ -134,6 +132,10 @@ export const SearchPage: React.FC = () => {
     return trips.find((t) => t.id === selectedCollectionId) || null;
   }, [trips, selectedCollectionId]);
 
+  useEffect(() => {
+    selectedCollectionIdRef.current = selectedCollectionId;
+  }, [selectedCollectionId]);
+
   // Load user search history when userId changes
   useEffect(() => {
     setSearchHistory(getSearchHistory(userId));
@@ -161,8 +163,14 @@ export const SearchPage: React.FC = () => {
     }
   }, []);
 
-  // Derive geographic ranking bias from user's location or active trip stops
+  // Derive geographic ranking bias from active collection stops, user location, or other trips
   const searchBiasCoords = useMemo(() => {
+    if (selectedCollection?.stops?.length) {
+      const firstStop = selectedCollection.stops[0];
+      if (firstStop?.coordinates) {
+        return { lat: firstStop.coordinates.lat, lng: firstStop.coordinates.lng };
+      }
+    }
     if (userCoords) return userCoords;
     const allStops = trips.flatMap((t) => t.stops || []);
     if (allStops.length > 0) {
@@ -172,7 +180,7 @@ export const SearchPage: React.FC = () => {
       }
     }
     return null;
-  }, [userCoords, trips]);
+  }, [selectedCollection, userCoords, trips]);
 
   // Live debounced autocomplete execution with AbortController & stale-response guard
   const executeSearch = useCallback(async (query: string, recordToHistory = false) => {
@@ -248,11 +256,6 @@ export const SearchPage: React.FC = () => {
     const value = e.target.value;
     setSearchQuery(value);
 
-    // If collection filter was active, clear it when user starts typing a custom search
-    if (selectedCollectionId && value.trim()) {
-      setSelectedCollectionId(null);
-    }
-
     if (searchTimeoutRef.current) {
       clearTimeout(searchTimeoutRef.current);
     }
@@ -288,7 +291,7 @@ export const SearchPage: React.FC = () => {
     }
   };
 
-  // Clear search input
+  // Clear search input (keeps active collection open if browsing one)
   const handleClearInput = () => {
     if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
     if (searchAbortRef.current) {
@@ -301,7 +304,73 @@ export const SearchPage: React.FC = () => {
     setHasSearched(false);
     setIsSearching(false);
     setSearchError(null);
+  };
+
+  // Exit collection view and clear collection-scoped search context
+  const handleExitCollection = () => {
+    handleClearInput();
     setSelectedCollectionId(null);
+  };
+
+  // Directly add a search suggestion into the currently opened collection (no modal)
+  const handleDirectAddToCollection = async (destination: Destination, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const targetTripId = selectedCollectionIdRef.current;
+    if (!targetTripId || addingDestId) return;
+
+    const targetTrip = trips.find((t) => t.id === targetTripId);
+    if (!targetTrip) return;
+
+    const isDup =
+      hasDuplicateStop(targetTrip.stops, destination) ||
+      Boolean(findDuplicateStop(targetTrip.stops, destination));
+    if (isDup) {
+      showToast({ type: 'warning', title: `Already in "${targetTrip.name}"` });
+      return;
+    }
+
+    setAddingDestId(destination.id);
+    try {
+      const currentStops = targetTrip.stops || [];
+      const newStop: SelectedStop = {
+        ...destination,
+        photoUrl: '',
+        stopOrder: currentStops.length + 1,
+        customDurationMinutes: destination.typicalVisitDurationMinutes || 60,
+      };
+      const nextStops = deduplicateStops([...currentStops, newStop]);
+      const updatedMetrics = calculateRouteMetrics(nextStops, targetTrip.travelMode || 'DRIVING');
+
+      const confirmedTrip = await updateUserTrip(
+        targetTripId,
+        {
+          name: targetTrip.name,
+          description: targetTrip.description,
+          stops: updatedMetrics.enrichedStops,
+          travelMode: targetTrip.travelMode || 'DRIVING',
+          isOptimized: false,
+        },
+        userId,
+        user?.token
+      );
+
+      setTrips((prev) => {
+        const next = prev.map((t) => (t.id === targetTripId ? confirmedTrip : t));
+        saveLocalTrips(next, userId);
+        return next;
+      });
+
+      if (selectedCollectionIdRef.current === targetTripId) {
+        showToast({ type: 'success', title: `Added to ${targetTrip.name}` });
+      }
+    } catch (err: any) {
+      showToast({
+        type: 'warning',
+        title: err?.message || `Failed to add to ${targetTrip.name}. Please retry.`,
+      });
+    } finally {
+      setAddingDestId(null);
+    }
   };
 
   // Select a trip collection to browse
@@ -331,12 +400,6 @@ export const SearchPage: React.FC = () => {
   const handleClearAllHistory = () => {
     clearSearchHistory(userId);
     setSearchHistory([]);
-  };
-
-  // Open "Add to File" modal for a destination
-  const handleOpenAddToFile = (destination: Destination) => {
-    setActiveDestinationForFile(destination);
-    setIsAddToFileOpen(true);
   };
 
   // Select a suggestion: record in history and preview on the map without auto-adding
@@ -389,7 +452,7 @@ export const SearchPage: React.FC = () => {
             {selectedCollection && (
               <button
                 type="button"
-                onClick={() => setSelectedCollectionId(null)}
+                onClick={handleExitCollection}
                 className={`text-xs font-bold flex items-center gap-1 px-2.5 py-1 rounded-xl transition ${
                   isDark ? 'text-indigo-400 hover:bg-slate-800' : 'text-indigo-600 hover:bg-slate-100'
                 }`}
@@ -399,6 +462,13 @@ export const SearchPage: React.FC = () => {
               </button>
             )}
           </div>
+
+          {selectedCollection && (
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-400">
+              <Folder className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="truncate">Searching inside "{selectedCollection.name}"</span>
+            </div>
+          )}
 
           {/* Search Input Bar */}
           <form onSubmit={handleSubmit} className="relative">
@@ -493,13 +563,26 @@ export const SearchPage: React.FC = () => {
                       ? secondaryParts.join(', ')
                       : dest.shortAddress || dest.address;
 
+                  const isAlreadyInCollection = selectedCollection
+                    ? hasDuplicateStop(selectedCollection.stops, dest) ||
+                      Boolean(findDuplicateStop(selectedCollection.stops, dest))
+                    : false;
+                  const isAddingThis = addingDestId === dest.id;
+
                   return (
-                    <button
+                    <div
                       key={dest.id}
-                      type="button"
                       onClick={() => handleSelectSuggestion(dest)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSelectSuggestion(dest);
+                        }
+                      }}
                       data-testid="search-suggestion-item"
-                      className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors ${
+                      className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors cursor-pointer ${
                         isDark
                           ? 'hover:bg-slate-800/70 active:bg-slate-800 text-slate-100'
                           : 'hover:bg-slate-50 active:bg-slate-100 text-slate-900'
@@ -530,12 +613,41 @@ export const SearchPage: React.FC = () => {
                           )}
                         </div>
                       </div>
-                      <ArrowUpRight
-                        className={`w-4 h-4 flex-shrink-0 ${
-                          isDark ? 'text-slate-500' : 'text-slate-400'
-                        }`}
-                      />
-                    </button>
+
+                      {selectedCollection ? (
+                        isAlreadyInCollection ? (
+                          <span
+                            data-testid="collection-already-added-badge"
+                            onClick={(e) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 flex-shrink-0"
+                          >
+                            <Check className="w-3 h-3" />
+                            <span>Added</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(addingDestId)}
+                            onClick={(e) => handleDirectAddToCollection(dest, e)}
+                            data-testid="collection-direct-add-btn"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50 flex-shrink-0"
+                          >
+                            {isAddingThis ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Plus className="w-3 h-3" />
+                            )}
+                            <span>Add</span>
+                          </button>
+                        )
+                      ) : (
+                        <ArrowUpRight
+                          className={`w-4 h-4 flex-shrink-0 ${
+                            isDark ? 'text-slate-500' : 'text-slate-400'
+                          }`}
+                        />
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -578,7 +690,7 @@ export const SearchPage: React.FC = () => {
                 </h3>
                 <button
                   type="button"
-                  onClick={() => setSelectedCollectionId(null)}
+                  onClick={handleExitCollection}
                   className="text-xs font-bold text-indigo-400 hover:text-indigo-300"
                 >
                   Back to All
@@ -598,16 +710,87 @@ export const SearchPage: React.FC = () => {
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {collectionStops.map((dest) => (
-                    <DestinationCard
-                      key={dest.id}
-                      destination={dest}
-                      isDark={isDark}
-                      onAddToFile={() => handleOpenAddToFile(dest)}
-                      onViewOnMap={() => handleViewOnMap(dest)}
-                    />
-                  ))}
+                <div
+                  data-testid="collection-saved-places-list"
+                  className={`rounded-2xl border divide-y overflow-hidden shadow-xs ${
+                    isDark
+                      ? 'bg-slate-900/80 border-slate-800 divide-slate-800/80'
+                      : 'bg-white border-slate-200 divide-slate-100'
+                  }`}
+                >
+                  {collectionStops.map((dest) => {
+                    const addressParts = [dest.city, dest.state, dest.country].filter(
+                      (part, idx, arr) =>
+                        Boolean(part) && part !== dest.name && arr.indexOf(part) === idx
+                    );
+                    const addressText =
+                      dest.shortAddress ||
+                      (addressParts.length > 0 ? addressParts.join(', ') : dest.address);
+
+                    return (
+                      <div
+                        key={dest.id}
+                        onClick={() => handleViewOnMap(dest)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleViewOnMap(dest);
+                          }
+                        }}
+                        data-testid="collection-saved-place-row"
+                        className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors cursor-pointer ${
+                          isDark
+                            ? 'hover:bg-slate-800/70 active:bg-slate-800 text-slate-100'
+                            : 'hover:bg-slate-50 active:bg-slate-100 text-slate-900'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <div
+                            className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                              isDark
+                                ? 'bg-slate-800 text-indigo-400'
+                                : 'bg-slate-100 text-indigo-600'
+                            }`}
+                          >
+                            <MapPin className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-semibold truncate leading-snug">
+                              {dest.name}
+                            </p>
+                            {addressText && (
+                              <p
+                                className={`text-xs truncate mt-0.5 ${
+                                  isDark ? 'text-slate-400' : 'text-slate-500'
+                                }`}
+                              >
+                                {addressText}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleViewOnMap(dest);
+                          }}
+                          className={`p-2 rounded-xl transition flex-shrink-0 ${
+                            isDark
+                              ? 'text-indigo-400 hover:bg-slate-800'
+                              : 'text-indigo-600 hover:bg-slate-100'
+                          }`}
+                          title="View on Map"
+                          aria-label={`View ${dest.name} on Map`}
+                        >
+                          <Compass className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
@@ -781,28 +964,6 @@ export const SearchPage: React.FC = () => {
         )}
       </main>
 
-      {/* Add To File Modal Dialog */}
-      <AddToFileModal
-        isOpen={isAddToFileOpen}
-        onClose={() => setIsAddToFileOpen(false)}
-        destination={activeDestinationForFile}
-        trips={trips}
-        userId={userId}
-        token={user?.token}
-        onTripUpdated={(updatedTrip) => {
-          setTrips((prev) => prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t)));
-        }}
-        onTripCreated={(newTrip) => {
-          setTrips((prev) => [newTrip, ...prev]);
-        }}
-        onSuccessToast={(msg) => {
-          showToast({ type: 'success', title: msg });
-        }}
-        onWarningToast={(msg) => {
-          showToast({ type: 'warning', title: msg });
-        }}
-      />
-
       {/* Navigation Modals */}
       <MyTripsModal
         isOpen={isMyTripsOpen}
@@ -875,108 +1036,6 @@ export const SearchPage: React.FC = () => {
 
       {/* Toast Notification */}
       <Toast toast={toast} onClose={() => setToast(null)} />
-    </div>
-  );
-};
-
-interface DestinationCardProps {
-  destination: Destination;
-  isDark: boolean;
-  onAddToFile: () => void;
-  onViewOnMap: () => void;
-}
-
-const DestinationCard: React.FC<DestinationCardProps> = ({
-  destination,
-  isDark,
-  onAddToFile,
-  onViewOnMap,
-}) => {
-  return (
-    <div
-      className={`p-3 sm:p-3.5 rounded-3xl border flex flex-col justify-between transition-all duration-150 shadow-xs hover:shadow-md ${
-        isDark
-          ? 'bg-slate-900/80 border-slate-800 text-slate-100 hover:border-slate-700'
-          : 'bg-white border-slate-200 text-slate-900 hover:border-slate-300'
-      }`}
-    >
-      <div>
-        {/* Photo Container */}
-        <div className="relative h-36 sm:h-40 w-full rounded-2xl overflow-hidden mb-3 bg-slate-800">
-          {destination.photoUrl ? (
-            <img
-              src={destination.photoUrl}
-              alt={destination.name}
-              loading="lazy"
-              className="w-full h-full object-cover transition-transform duration-300 hover:scale-105"
-            />
-          ) : (
-            <div className="w-full h-full bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white font-bold text-lg">
-              {destination.name.slice(0, 2)}
-            </div>
-          )}
-
-          {/* Category Pill */}
-          <span className="absolute top-2.5 left-2.5 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md text-white border border-white/20">
-            {destination.category || 'Destination'}
-          </span>
-
-          {/* Rating Badge */}
-          {destination.rating && (
-            <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md text-amber-300 border border-white/20">
-              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-              <span>{destination.rating.toFixed(1)}</span>
-            </div>
-          )}
-        </div>
-
-        {/* Title & Location */}
-        <h3 className="font-bold text-sm tracking-tight line-clamp-1">
-          {destination.name}
-        </h3>
-
-        <p className="text-xs text-slate-400 flex items-center gap-1 line-clamp-1 mt-1">
-          <MapPin className="w-3 h-3 text-cyan-400 flex-shrink-0" />
-          <span>
-            {destination.city || destination.state
-              ? `${destination.city ? destination.city : ''}${destination.city && destination.country ? ', ' : ''}${destination.country || ''}`
-              : destination.shortAddress || destination.address}
-          </span>
-        </p>
-
-        {destination.description && (
-          <p className="text-[11px] text-slate-400 line-clamp-2 mt-1.5 leading-relaxed">
-            {destination.description}
-          </p>
-        )}
-      </div>
-
-      {/* Actions: Add to File (Primary) & View on Map (Secondary) */}
-      <div className="mt-3.5 pt-3 border-t border-slate-800/60 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onAddToFile}
-          className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95 text-white text-xs font-bold transition shadow-sm"
-          data-testid="add-to-file-btn"
-        >
-          <FolderPlus className="w-3.5 h-3.5" />
-          <span>Add to File</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onViewOnMap}
-          className={`py-2 px-2.5 rounded-xl text-xs font-semibold border transition active:scale-95 ${
-            isDark
-              ? 'bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700'
-              : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-          }`}
-          title="View on Map"
-          aria-label="View on Map"
-        >
-          <Compass className="w-3.5 h-3.5 text-indigo-400" />
-        </button>
-      </div>
     </div>
   );
 };
