@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { fetchSharedTrip } from '../services/tripService';
 import type { SharedTripData } from '../types';
 import { Copy, Check } from 'lucide-react';
+import { PullToRefreshIndicator } from '../components/Navigation/PullToRefreshIndicator';
+import { usePullToRefresh } from '../hooks/usePullToRefresh';
 
 export const SharedTripPage: React.FC = () => {
   const { shareId } = useParams<{ shareId: string }>();
@@ -13,6 +15,33 @@ export const SharedTripPage: React.FC = () => {
   const [isRevoked, setIsRevoked] = useState(false);
   const [sharedData, setSharedData] = useState<SharedTripData | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Offline');
+    }
+    if (!shareId || shareId === 'preview' || shareId === 'local') return;
+    const data = await fetchSharedTrip(shareId);
+    if (!data) {
+      throw new Error('Unable to refresh');
+    }
+    if (data.isRevoked) {
+      setIsRevoked(true);
+      setError('This share link has been revoked by the owner and is no longer accessible.');
+      setSharedData(null);
+      return;
+    }
+    if (Array.isArray(data.stops) && data.stops.length > 0) {
+      setSharedData(data);
+      setError(null);
+      setIsRevoked(false);
+    }
+  }, [shareId]);
+
+  const pullToRefresh = usePullToRefresh({
+    onRefresh: handlePullRefresh,
+    enabled: Boolean(shareId && shareId !== 'preview' && shareId !== 'local'),
+  });
 
   useEffect(() => {
     // Also support fallback encoded in query param ?trip=
@@ -187,6 +216,7 @@ export const SharedTripPage: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] bg-black flex items-center justify-center p-4 sm:p-6 font-sans selection:bg-indigo-600 selection:text-white pt-safe pb-safe pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))]">
+      <PullToRefreshIndicator {...pullToRefresh} />
       {/* Centered Container with thin dark-grey border and rounded corners */}
       <div className="w-full max-w-[620px] bg-black border border-zinc-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative flex flex-col my-auto transition-all">
         

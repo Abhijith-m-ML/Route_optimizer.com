@@ -445,6 +445,7 @@ export const PolarstepsBottomSheet: React.FC<PolarstepsBottomSheetProps> = ({
     <div
       ref={sheetRef}
       data-testid="polarsteps-bottom-sheet"
+      data-polarsteps-sheet="true"
       data-snap-position={snapPosition}
       className={`lg:hidden fixed inset-x-0 bottom-14 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] pl-[env(safe-area-inset-left,0px)] pr-[env(safe-area-inset-right,0px)] z-30 flex flex-col rounded-t-[28px] sm:rounded-t-[32px] overflow-hidden will-change-transform shadow-2xl ${getSnapHeightClass()} ${
         isDark

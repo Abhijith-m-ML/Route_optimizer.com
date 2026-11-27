@@ -12,6 +12,7 @@ import {
   getSavedDemoUser,
   clearDemoUser,
   verifyBackendSession,
+  fetchCurrentUserProfile,
   updateUserProfile as apiUpdateUserProfile,
   type AuthUser,
 } from '../services/authService';
@@ -28,6 +29,7 @@ export interface AuthContextType {
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
   updateProfile: (data: { displayName?: string; photoURL?: string | null }) => Promise<AuthUser>;
+  refreshUserProfile: () => Promise<void>;
   formatAuthError: (error: unknown) => string;
 }
 
@@ -119,6 +121,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return updatedUser;
   };
 
+  const refreshUserProfile = async () => {
+    if (!user?.token || user?.isDemo) return;
+    const fresh = await fetchCurrentUserProfile(user.token);
+    if (fresh) {
+      setUser((prev) => (prev ? { ...prev, ...fresh } : fresh));
+    }
+  };
+
   const value: AuthContextType = {
     user,
     loading,
@@ -130,6 +140,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     logout,
     resetPassword,
     updateProfile,
+    refreshUserProfile,
     formatAuthError: getAuthErrorMessage,
   };
 

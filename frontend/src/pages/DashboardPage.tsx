@@ -80,7 +80,7 @@ function clearPendingSyncPrefs(userId: string) {
 }
 
 export const DashboardPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, refreshUserProfile } = useAuth();
   const { isDark } = useTheme();
   const { isInstallModalOpen, closeInstallModal, hasUpdate, applyUpdate } = usePWA();
   const navigate = useNavigate();
@@ -213,6 +213,33 @@ export const DashboardPage: React.FC = () => {
       setAutoSaveStatus('saved');
     } catch {}
   }, [userId, user?.token]);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Offline');
+    }
+    await flushPendingSyncQueue();
+    const [remoteTrips] = await Promise.all([
+      fetchUserTrips(userId, user?.token),
+      refreshUserProfile(),
+    ]);
+    if (!Array.isArray(remoteTrips)) {
+      throw new Error('Unable to refresh');
+    }
+    setTrips((prev) => {
+      const isDifferent = JSON.stringify(remoteTrips) !== JSON.stringify(prev);
+      if (isDifferent) {
+        saveLocalTrips(remoteTrips, userId);
+        return remoteTrips;
+      }
+      return prev;
+    });
+    const remotePrefs = loadLocalAllTripsPreferences(userId);
+    setAllTripsPrefs((prev) =>
+      JSON.stringify(remotePrefs) !== JSON.stringify(prev) ? remotePrefs : prev
+    );
+    setAutoSaveStatus('saved');
+  }, [flushPendingSyncQueue, userId, user?.token, refreshUserProfile]);
 
   // Initial load: populate from cache immediately, then fetch cloud updates and flush pending syncs
   useEffect(() => {
@@ -1364,6 +1391,17 @@ export const DashboardPage: React.FC = () => {
             onSelectTrip={setActiveTripId}
             onCreateNewTrip={() => setIsCreateTripModalOpen(true)}
             onOpenMyTrips={() => setIsMyTripsModalOpen(true)}
+            onPullRefresh={handlePullRefresh}
+            pullRefreshEnabled={
+              mobileView === 'sidebar' &&
+              !isMyTripsModalOpen &&
+              !isCreateTripModalOpen &&
+              !isEditTripModalOpen &&
+              !isDeleteTripModalOpen &&
+              !isShareModalOpen &&
+              !isSettingsModalOpen &&
+              !isOnboardingOpen
+            }
           />
         </div>
 

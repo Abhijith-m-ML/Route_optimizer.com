@@ -36,6 +36,8 @@ import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
 import { MyTripsModal } from '../components/Trips/MyTripsModal';
 import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
 import { SettingsModal } from '../components/Navigation/SettingsModal';
+import { PullToRefreshIndicator } from '../components/Navigation/PullToRefreshIndicator';
+import { usePullToRefresh } from '../hooks/usePullToRefresh';
 import { Toast } from '../components/Toast';
 import type { ToastMessage } from '../components/Toast';
 
@@ -66,7 +68,7 @@ function getCollectionCardTheme(tripId: string) {
 }
 
 export const SearchPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, refreshUserProfile } = useAuth();
   const { isDark } = useTheme();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -108,6 +110,26 @@ export const SearchPage: React.FC = () => {
   const [isCreateTripOpen, setIsCreateTripOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+
+  const handlePullRefresh = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error('Offline');
+    }
+    const [remoteTrips] = await Promise.all([
+      fetchUserTrips(userId, user?.token),
+      refreshUserProfile(),
+    ]);
+    if (!Array.isArray(remoteTrips)) {
+      throw new Error('Unable to refresh');
+    }
+    setTrips(remoteTrips);
+    saveLocalTrips(remoteTrips, userId);
+  }, [userId, user?.token, refreshUserProfile]);
+
+  const pullToRefresh = usePullToRefresh({
+    onRefresh: handlePullRefresh,
+    enabled: !isMyTripsOpen && !isCreateTripOpen && !isSettingsOpen,
+  });
 
   const showToast = (toastMsg: Omit<ToastMessage, 'id'>) => {
     const id = Date.now().toString();
@@ -615,6 +637,7 @@ export const SearchPage: React.FC = () => {
         isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
       }`}
     >
+      <PullToRefreshIndicator {...pullToRefresh} />
       {/* Top Search Header */}
       <header
         className={`sticky top-0 z-30 pt-safe px-4 sm:px-6 py-4 pl-[max(16px,env(safe-area-inset-left,0px))] pr-[max(16px,env(safe-area-inset-right,0px))] backdrop-blur-xl border-b transition-colors duration-200 ${

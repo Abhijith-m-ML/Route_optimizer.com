@@ -1,9 +1,11 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { SearchBox } from './SearchBox';
 import { RouteOptimizer } from './RouteOptimizer';
 import { DestinationList } from './DestinationList';
 import { WelcomeCard } from './WelcomeCard';
 import { TripSelector } from '../Trips/TripSelector';
+import { PullToRefreshIndicator } from '../Navigation/PullToRefreshIndicator';
+import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import type { Destination, RouteMetrics, SelectedStop, TravelMode, TripCollection } from '../../types';
 import { Info, Route, Map as MapIcon } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
@@ -37,6 +39,8 @@ interface SidebarProps {
   onSelectTrip?: (tripId: string | 'ALL') => void;
   onCreateNewTrip?: () => void;
   onOpenMyTrips?: () => void;
+  onPullRefresh?: () => Promise<void>;
+  pullRefreshEnabled?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -66,16 +70,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTrip,
   onCreateNewTrip,
   onOpenMyTrips,
+  onPullRefresh,
+  pullRefreshEnabled = false,
 }) => {
   const { isDark } = useTheme();
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const pullToRefresh = usePullToRefresh({
+    onRefresh: async () => {
+      if (onPullRefresh) {
+        await onPullRefresh();
+      }
+    },
+    scrollContainerRef,
+    enabled: Boolean(onPullRefresh && pullRefreshEnabled),
+  });
   const selectedIds = stops.map((s) => s.id);
 
   return (
-    <aside className={`w-full h-full flex flex-col border-r overflow-hidden transition-colors ${
+    <aside className={`w-full h-full flex flex-col border-r overflow-hidden transition-colors relative ${
       isDark ? 'bg-slate-900/60 backdrop-blur-md border-slate-800/80 text-slate-100' : 'bg-white/95 backdrop-blur-md border-slate-200 text-slate-900'
     }`}>
+      {onPullRefresh && pullRefreshEnabled && (
+        <PullToRefreshIndicator {...pullToRefresh} />
+      )}
       {/* Scrollable Container */}
-      <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 md:p-5 space-y-4">
+      <div
+        ref={scrollContainerRef}
+        className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-4 md:p-5 space-y-4"
+      >
         {/* Main Content: Welcome Card for 0 stops or Active Route Planner for 1+ stops */}
         {stops.length === 0 ? (
           <WelcomeCard

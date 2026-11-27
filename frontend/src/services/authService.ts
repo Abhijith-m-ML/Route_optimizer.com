@@ -470,6 +470,32 @@ export async function verifyBackendSession(token: string): Promise<boolean | nul
   }
 }
 
+export async function fetchCurrentUserProfile(token: string): Promise<AuthUser | null> {
+  if (!token) return null;
+  try {
+    const res = await fetchWithBackendCandidates(
+      '/api/auth/me',
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      },
+      8000
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.user) {
+      return {
+        ...data.user,
+        token,
+      } as AuthUser;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 let googleAuthInProgress: Promise<AuthUser> | null = null;
 
 /**
