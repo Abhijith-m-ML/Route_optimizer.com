@@ -1445,32 +1445,127 @@ app.get('/api/config/maps', (_req: Request, res: Response) => {
 // Geoapify Places & Geocoding Proxy Endpoints
 const GEOAPIFY_KEY = (process.env.GEOAPIFY_API_KEY || '37474d11d3de48b0a71f97304ab9cff1').trim();
 
+// Short-TTL in-memory cache for autocomplete queries to reduce duplicate Geoapify API calls
+const AUTOCOMPLETE_CACHE_TTL_MS = 10 * 60 * 1000;
+const autocompleteProxyCache = new Map<string, { data: any; timestamp: number }>();
+
+function mergeGeoapifyFeatures(primary: any[], secondary: any[]): any[] {
+  const seenPlaceIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const merged: any[] = [];
+
+  for (const feature of [...primary, ...secondary]) {
+    if (!feature || typeof feature !== 'object') continue;
+    const props = feature.properties || {};
+    const coords = feature.geometry?.coordinates || [];
+    const lat = Number(props.lat ?? coords[1]);
+    const lon = Number(props.lon ?? coords[0]);
+    const pid = props.place_id ? String(props.place_id) : '';
+    const nameKey = String(props.name || props.address_line1 || '').trim().toLowerCase();
+    const coordKey =
+      Number.isFinite(lat) && Number.isFinite(lon)
+        ? `${nameKey}|${lat.toFixed(2)}|${lon.toFixed(2)}`
+        : nameKey;
+
+    if ((pid && seenPlaceIds.has(pid)) || (coordKey && seenKeys.has(coordKey))) {
+      continue;
+    }
+    if (pid) seenPlaceIds.add(pid);
+    if (coordKey) seenKeys.add(coordKey);
+    merged.push(feature);
+  }
+
+  return merged;
+}
+
 app.get('/api/places/autocomplete', async (req: Request, res: Response) => {
   const text = (req.query.text || req.query.q || '') as string;
+  const trimmed = text.trim();
   const rawLimit = parseInt(String(req.query.limit || '8'), 10);
-  const limit = String(Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 15) : 8);
+  const limitNum = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 15) : 8;
+  const limit = String(limitNum);
   const filter = (req.query.filter || '') as string;
   const lat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
   const lon = (req.query.lon ?? req.query.lng) !== undefined ? Number(req.query.lon ?? req.query.lng) : NaN;
+  const hasBias = Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
 
-  if (!text || text.trim().length < 2) {
+  if (!trimmed || trimmed.length < 2) {
     return res.json({ features: [] });
   }
 
+  const cacheKey = `${trimmed.toLowerCase()}|${hasBias ? `${lat.toFixed(2)},${lon.toFixed(2)}` : ''}|${filter}|${limit}`;
+  const cached = autocompleteProxyCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < AUTOCOMPLETE_CACHE_TTL_MS) {
+    return res.json(cached.data);
+  }
+
   try {
-    const url = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
-    url.searchParams.set('text', text.trim());
-    url.searchParams.set('limit', limit);
-    url.searchParams.set('lang', 'en');
-    url.searchParams.set('apiKey', GEOAPIFY_KEY);
-    if (filter) url.searchParams.set('filter', filter);
-    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-      url.searchParams.set('bias', `proximity:${lon},${lat}`);
+    const buildUrl = (extraFilter?: string, reqLimit = limit) => {
+      const url = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
+      url.searchParams.set('text', trimmed);
+      url.searchParams.set('limit', reqLimit);
+      url.searchParams.set('lang', 'en');
+      url.searchParams.set('apiKey', GEOAPIFY_KEY);
+      if (extraFilter) {
+        url.searchParams.set('filter', extraFilter);
+      }
+      if (hasBias) {
+        url.searchParams.set('bias', `proximity:${lon},${lat}`);
+      }
+      return url.toString();
+    };
+
+    // Geoapify's proximity bias alone is weak against large global cities for partial queries (e.g. "kun").
+    // When user/collection coordinates are available and no explicit filter/comma-qualified location is given,
+    // query both local (120km circle) and global proximity-biased results in parallel so local villages/junctions
+    // and major global cities can both be ranked fairly.
+    const shouldQueryLocalAndGlobal = hasBias && !filter && !trimmed.includes(',') && trimmed.length < 18;
+
+    let payload: any;
+    if (shouldQueryLocalAndGlobal) {
+      const localFilter = `circle:${lon},${lat},120000`;
+      const [localSettled, globalSettled] = await Promise.allSettled([
+        fetch(buildUrl(localFilter, String(Math.min(limitNum, 10)))).then(async (r) => ({ ok: r.ok, status: r.status, json: await r.json() })),
+        fetch(buildUrl(undefined, String(Math.min(limitNum, 10)))).then(async (r) => ({ ok: r.ok, status: r.status, json: await r.json() })),
+      ]);
+
+      const localOk = localSettled.status === 'fulfilled' && localSettled.value.ok;
+      const globalOk = globalSettled.status === 'fulfilled' && globalSettled.value.ok;
+
+      if (!localOk && !globalOk) {
+        const status =
+          (localSettled.status === 'fulfilled' ? localSettled.value.status : 500) ||
+          (globalSettled.status === 'fulfilled' ? globalSettled.value.status : 500);
+        const errBody =
+          (localSettled.status === 'fulfilled' ? localSettled.value.json : null) ||
+          (globalSettled.status === 'fulfilled' ? globalSettled.value.json : { error: 'Autocomplete failed' });
+        return res.status(status).json(errBody);
+      }
+
+      const localFeatures = localOk && Array.isArray(localSettled.value.json?.features) ? localSettled.value.json.features : [];
+      const globalFeatures = globalOk && Array.isArray(globalSettled.value.json?.features) ? globalSettled.value.json.features : [];
+      payload = {
+        type: 'FeatureCollection',
+        features: mergeGeoapifyFeatures(localFeatures, globalFeatures),
+      };
+    } else {
+      const apiRes = await fetch(buildUrl(filter || undefined, limit));
+      const data = await apiRes.json();
+      if (!apiRes.ok) {
+        return res.status(apiRes.status).json(data);
+      }
+      payload = data;
     }
 
-    const apiRes = await fetch(url.toString());
-    const data = await apiRes.json();
-    return res.status(apiRes.status).json(data);
+    if (Array.isArray(payload?.features) && payload.features.length > 0) {
+      autocompleteProxyCache.set(cacheKey, { data: payload, timestamp: Date.now() });
+      if (autocompleteProxyCache.size > 300) {
+        const oldestKey = autocompleteProxyCache.keys().next().value;
+        if (oldestKey) autocompleteProxyCache.delete(oldestKey);
+      }
+    }
+
+    return res.json(payload);
   } catch (err: any) {
     console.warn('[Proxy /api/places/autocomplete] Error:', err);
     return res.status(500).json({ error: 'Autocomplete proxy failed', details: err?.message });

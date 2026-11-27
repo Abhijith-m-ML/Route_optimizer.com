@@ -112,46 +112,161 @@ function approxDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function buildDetailedShortAddress(props: any, primaryName: string): string {
+  const seen = new Set<string>([primaryName.trim().toLowerCase()]);
+  const parts: string[] = [];
+
+  const pushUnique = (val?: string) => {
+    if (!val || typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed) return;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    parts.push(trimmed);
+  };
+
+  pushUnique(props.street);
+  pushUnique(props.suburb);
+  pushUnique(props.district);
+  pushUnique(props.city || props.town || props.village);
+  pushUnique(props.county);
+  pushUnique(props.state_district);
+  pushUnique(props.state);
+  pushUnique(props.country);
+
+  if (parts.length > 0) {
+    return parts.join(', ');
+  }
+  return formatShortAddress(props.formatted || '');
+}
+
+function boundedEditDistance(a: string, b: string, maxDist = 2): number {
+  if (Math.abs(a.length - b.length) > maxDist) return maxDist + 1;
+  if (a === b) return 0;
+
+  const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    let rowMin = dp[0];
+    for (let j = 1; j <= b.length; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+      if (dp[j] < rowMin) rowMin = dp[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+  }
+  return dp[b.length];
+}
+
+interface RankedCandidate {
+  destination: Destination;
+  resultType?: string;
+  confidence: number;
+  importance: number;
+}
+
 function rankAndDeduplicateGeoapifyResults(
-  items: Destination[],
+  candidates: RankedCandidate[],
   query: string,
   biasLat?: number,
   biasLon?: number
 ): Destination[] {
   const q = query.trim().toLowerCase();
+  const qTokens = q.split(/[\s,]+/).filter((t) => t.length >= 2);
+  const isNumericQuery = /^\d+$/.test(q);
+
   const seenPlaceIds = new Set<string>();
   const seenCoordKeys = new Set<string>();
-  const unique: Destination[] = [];
+  const unique: RankedCandidate[] = [];
 
-  for (const item of items) {
+  for (const candidate of candidates) {
+    const item = candidate.destination;
     const pid = item.placeId ? String(item.placeId) : '';
-    const coordKey = `${item.name.trim().toLowerCase()}_${(item.shortAddress || '').trim().toLowerCase()}_${item.coordinates.lat.toFixed(2)}_${item.coordinates.lng.toFixed(2)}`;
+    const coordKey = `${item.name.trim().toLowerCase()}_${item.coordinates.lat.toFixed(2)}_${item.coordinates.lng.toFixed(2)}`;
     if ((pid && seenPlaceIds.has(pid)) || seenCoordKeys.has(coordKey)) {
       continue;
     }
     if (pid) seenPlaceIds.add(pid);
     seenCoordKeys.add(coordKey);
-    unique.push(item);
+    unique.push(candidate);
   }
 
-  const hasBias = typeof biasLat === 'number' && typeof biasLon === 'number' && Number.isFinite(biasLat) && Number.isFinite(biasLon);
+  const hasBias =
+    typeof biasLat === 'number' &&
+    typeof biasLon === 'number' &&
+    Number.isFinite(biasLat) &&
+    Number.isFinite(biasLon);
 
   return unique
-    .map((item) => {
+    .map((candidate) => {
+      const { destination: item, resultType, confidence, importance } = candidate;
       const nameLower = item.name.trim().toLowerCase();
-      const addrLower = (item.address || '').toLowerCase();
+      const addrLower = `${item.shortAddress || ''} ${item.address || ''}`.toLowerCase();
+      const combinedLower = `${nameLower} ${addrLower}`;
+      const nameWords = nameLower.split(/[\s\-_,/]+/).filter(Boolean);
+
       let score = 0;
 
-      if (nameLower === q) score += 1000;
-      else if (nameLower.startsWith(q)) score += 600;
-      else if (nameLower.includes(` ${q}`)) score += 400;
-      else if (nameLower.includes(q)) score += 250;
-      else if (addrLower.includes(q)) score += 80;
+      // 1. Primary textual match
+      if (nameLower === q) {
+        score += 1000;
+      } else if (nameLower.startsWith(q)) {
+        score += 650;
+      } else if (nameWords.some((w) => w.startsWith(q))) {
+        score += 460;
+      } else if (nameLower.includes(q)) {
+        score += 260;
+      } else if (q.length >= 4) {
+        // Spelling mistake / variation tolerance (e.g. Kundannoor vs Kundanoor, Edakara vs Edakkara)
+        const bestWordDist = nameWords.reduce((minD, w) => {
+          const d = boundedEditDistance(q, w, 2);
+          return d < minD ? d : minD;
+        }, 3);
+        const fullDist = boundedEditDistance(q, nameLower, 2);
+        const minDist = Math.min(bestWordDist, fullDist);
+        if (minDist === 1) score += 420;
+        else if (minDist === 2) score += 270;
+      }
 
+      // 2. Multi-token & explicit city/state/country relevance
+      if (qTokens.length > 1) {
+        let matchedTokens = 0;
+        for (const token of qTokens) {
+          if (combinedLower.includes(token)) {
+            matchedTokens++;
+            score += 140;
+          }
+        }
+        if (matchedTokens === qTokens.length) {
+          score += 220;
+        }
+      } else if (score === 0 && addrLower.includes(q)) {
+        score += 90;
+      }
+
+      // 3. Geoapify confidence & importance signals
+      if (Number.isFinite(confidence) && confidence > 0) {
+        score += Math.min(confidence, 1) * 80;
+      }
+      if (Number.isFinite(importance) && importance > 0) {
+        score += Math.min(importance, 1) * 250;
+      }
+
+      // 4. Place type weighting (cities/localities/streets/landmarks vs raw postcodes)
+      if (resultType === 'city') score += 180;
+      else if (resultType === 'town' || resultType === 'village' || resultType === 'suburb' || resultType === 'district') score += 70;
+      else if (resultType === 'street' || resultType === 'amenity' || resultType === 'building') score += 45;
+      else if (resultType === 'state') score += 50;
+      else if (resultType === 'postcode' && !isNumericQuery) score -= 200;
+
+      // 5. Geographic proximity bias (strong local boost without blocking exact global cities)
       if (hasBias) {
         const distKm = approxDistanceKm(biasLat!, biasLon!, item.coordinates.lat, item.coordinates.lng);
-        // Strong proximity boost for local villages/towns without overriding exact global city matches
-        score += 350 / (1 + distKm / 80);
+        score += 420 / (1 + distKm / 20);
       }
 
       return { item, score };
@@ -207,45 +322,69 @@ export async function geoapifyAutocomplete(
       proxyParams.set('lon', String(options.biasLon));
     }
 
-    let res: Response | null = null;
+    let data: any = null;
     try {
-      res = await fetch(`/api/places/autocomplete?${proxyParams.toString()}`, {
+      const proxyRes = await fetch(`/api/places/autocomplete?${proxyParams.toString()}`, {
         signal: combinedSignal,
       });
-      if (!res.ok) {
-        res = null;
+      if (proxyRes.ok) {
+        data = await proxyRes.json();
+      } else if (proxyRes.status === 401 || proxyRes.status === 402 || proxyRes.status === 429) {
+        quotaExhausted = true;
+        console.warn(`[Geoapify] Quota exceeded or invalid key (Status ${proxyRes.status}).`);
+        return [];
       }
     } catch (proxyErr: any) {
       if (proxyErr?.name === 'AbortError') throw proxyErr;
-      res = null;
     }
 
     // Fallback to direct Geoapify only if backend proxy is unavailable (e.g. static preview)
-    if (!res) {
+    if (!data) {
       const apiKey = getGeoapifyApiKey();
-      const directUrl = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
-      directUrl.searchParams.set('text', trimmed);
-      directUrl.searchParams.set('limit', String(fetchLimit));
-      directUrl.searchParams.set('lang', 'en');
-      directUrl.searchParams.set('apiKey', apiKey);
-      if (typeof options.biasLat === 'number' && typeof options.biasLon === 'number') {
-        directUrl.searchParams.set('bias', `proximity:${options.biasLon},${options.biasLat}`);
+      const hasBias = typeof options.biasLat === 'number' && typeof options.biasLon === 'number';
+      const buildDirectUrl = (extraFilter?: string) => {
+        const directUrl = new URL('https://api.geoapify.com/v1/geocode/autocomplete');
+        directUrl.searchParams.set('text', trimmed);
+        directUrl.searchParams.set('limit', String(fetchLimit));
+        directUrl.searchParams.set('lang', 'en');
+        directUrl.searchParams.set('apiKey', apiKey);
+        if (extraFilter) directUrl.searchParams.set('filter', extraFilter);
+        if (hasBias) {
+          directUrl.searchParams.set('bias', `proximity:${options.biasLon},${options.biasLat}`);
+        }
+        return directUrl.toString();
+      };
+
+      if (hasBias && !trimmed.includes(',') && trimmed.length < 18) {
+        const [localRes, globalRes] = await Promise.allSettled([
+          fetch(buildDirectUrl(`circle:${options.biasLon},${options.biasLat},120000`), { signal: combinedSignal }),
+          fetch(buildDirectUrl(), { signal: combinedSignal }),
+        ]);
+        const localFeatures =
+          localRes.status === 'fulfilled' && localRes.value.ok
+            ? (await localRes.value.json()).features || []
+            : [];
+        const globalFeatures =
+          globalRes.status === 'fulfilled' && globalRes.value.ok
+            ? (await globalRes.value.json()).features || []
+            : [];
+        data = { features: [...localFeatures, ...globalFeatures] };
+      } else {
+        const res = await fetch(buildDirectUrl(), { signal: combinedSignal });
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 402 || res.status === 429) {
+            quotaExhausted = true;
+            console.warn(`[Geoapify] Quota exceeded or invalid key (Status ${res.status}).`);
+          }
+          return [];
+        }
+        data = await res.json();
       }
-      res = await fetch(directUrl.toString(), { signal: combinedSignal });
     }
 
-    if (!res.ok) {
-      if (res.status === 401 || res.status === 402 || res.status === 429) {
-        quotaExhausted = true;
-        console.warn(`[Geoapify] Quota exceeded or invalid key (Status ${res.status}).`);
-      }
-      return [];
-    }
+    const features = Array.isArray(data?.features) ? data.features : [];
 
-    const data = await res.json();
-    const features = Array.isArray(data.features) ? data.features : [];
-
-    const rawDestinations: Destination[] = features
+    const rawCandidates: RankedCandidate[] = features
       .map((f: any) => {
         const props = f.properties || {};
         const coords = f.geometry?.coordinates || [0, 0];
@@ -254,42 +393,39 @@ export async function geoapifyAutocomplete(
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
 
         const primaryName = props.name || props.address_line1 || props.city || props.town || props.village || trimmed;
-        const secondaryParts = [
-          props.city || props.town || props.village || props.county,
-          props.state,
-          props.country,
-        ].filter((part, i, arr) => Boolean(part) && part !== primaryName && arr.indexOf(part) === i);
-
+        const shortAddr = buildDetailedShortAddress(props, primaryName);
         const formattedAddress =
           props.formatted ||
-          [primaryName, ...secondaryParts].filter(Boolean).join(', ');
-        const shortAddr = secondaryParts.length > 0
-          ? secondaryParts.join(', ')
-          : formatShortAddress(formattedAddress);
+          [primaryName, shortAddr].filter(Boolean).join(', ');
         const cat = mapGeoapifyCategory(props.categories, primaryName);
         const stableId = props.place_id
           ? `geo_${props.place_id}`
           : `geo_${lat.toFixed(4)}_${lng.toFixed(4)}`;
 
         return {
-          id: stableId,
-          name: primaryName,
-          address: formattedAddress,
-          shortAddress: shortAddr,
-          coordinates: { lat, lng },
-          category: cat,
-          photoUrl: '',
-          city: props.city || props.town || props.village || props.county,
-          state: props.state,
-          country: props.country,
-          placeId: props.place_id,
-          typicalVisitDurationMinutes: 60,
-        } as Destination;
+          destination: {
+            id: stableId,
+            name: primaryName,
+            address: formattedAddress,
+            shortAddress: shortAddr,
+            coordinates: { lat, lng },
+            category: cat,
+            photoUrl: '',
+            city: props.city || props.town || props.village || props.county,
+            state: props.state,
+            country: props.country,
+            placeId: props.place_id,
+            typicalVisitDurationMinutes: 60,
+          } as Destination,
+          resultType: props.result_type,
+          confidence: Number(props.rank?.confidence ?? 0),
+          importance: Number(props.rank?.importance ?? 0),
+        } as RankedCandidate;
       })
-      .filter(Boolean) as Destination[];
+      .filter(Boolean) as RankedCandidate[];
 
     const ranked = rankAndDeduplicateGeoapifyResults(
-      rawDestinations,
+      rawCandidates,
       trimmed,
       options.biasLat,
       options.biasLon

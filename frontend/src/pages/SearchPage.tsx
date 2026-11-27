@@ -881,14 +881,7 @@ export const SearchPage: React.FC = () => {
                 }`}
               >
                 {searchResults.slice(0, 8).map((dest) => {
-                  const secondaryParts = [dest.city, dest.state, dest.country].filter(
-                    (part, idx, arr) =>
-                      Boolean(part) && part !== dest.name && arr.indexOf(part) === idx
-                  );
-                  const secondaryText =
-                    secondaryParts.length > 0
-                      ? secondaryParts.join(', ')
-                      : dest.shortAddress || dest.address;
+                  const secondaryText = dest.shortAddress || dest.address;
 
                   const isAlreadyInCollection = selectedCollection
                     ? hasDuplicateStop(selectedCollection.stops, dest) ||
