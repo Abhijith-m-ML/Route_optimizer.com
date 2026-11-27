@@ -1534,6 +1534,10 @@ export const DashboardPage: React.FC = () => {
           setIsMyTripsModalOpen(false);
           handleOpenDeleteTrip(trip);
         }}
+        onAddPlaces={(trip) => {
+          setIsMyTripsModalOpen(false);
+          navigate(`/search?collectionId=${encodeURIComponent(trip.id)}`);
+        }}
       />
 
       {/* Create Trip Modal */}

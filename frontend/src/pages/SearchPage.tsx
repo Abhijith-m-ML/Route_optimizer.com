@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   Search, 
   X, 
@@ -69,6 +69,7 @@ export const SearchPage: React.FC = () => {
   const { user } = useAuth();
   const { isDark } = useTheme();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
 
   // Search input state
@@ -86,8 +87,10 @@ export const SearchPage: React.FC = () => {
   const latestRequestIdRef = useRef<number>(0);
 
   // Selected user trip collection state
-  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
-  const selectedCollectionIdRef = useRef<string | null>(null);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(() =>
+    searchParams.get('collectionId')
+  );
+  const selectedCollectionIdRef = useRef<string | null>(selectedCollectionId);
   const [addingDestId, setAddingDestId] = useState<string | null>(null);
 
   // Search history state
@@ -146,6 +149,13 @@ export const SearchPage: React.FC = () => {
     if (!selectedCollectionId) return null;
     return trips.find((t) => t.id === selectedCollectionId) || null;
   }, [trips, selectedCollectionId]);
+
+  useEffect(() => {
+    const paramCollectionId = searchParams.get('collectionId');
+    if (paramCollectionId) {
+      setSelectedCollectionId(paramCollectionId);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     selectedCollectionIdRef.current = selectedCollectionId;
@@ -1298,6 +1308,10 @@ export const SearchPage: React.FC = () => {
         onEditTrip={() => {}}
         onShareTrip={() => {}}
         onDeleteTrip={() => {}}
+        onAddPlaces={(trip) => {
+          setIsMyTripsOpen(false);
+          handleSelectCollection(trip);
+        }}
       />
 
       <CreateEditTripModal
