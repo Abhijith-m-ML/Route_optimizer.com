@@ -1,5 +1,5 @@
 import React from 'react';
-import { Map, Compass, Sparkles, Share2, User, Search } from 'lucide-react';
+import { Map, Compass, Sparkles, User, Search } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 
 export interface MobileBottomNavProps {
@@ -18,7 +18,6 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   onSelectTab,
   onOptimizeRoute,
-  onOpenShare,
   onOpenMyTrips,
   onOpenProfile,
   stopsCount = 0,
@@ -37,12 +36,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       }`}
       aria-label="Mobile Bottom Navigation"
     >
-      <div className="flex items-center justify-around h-14 max-w-lg mx-auto px-2">
+      <div className="grid grid-cols-5 items-center h-14 max-w-lg mx-auto px-2">
         {/* 1. Map / Explore */}
         <button
           type="button"
           onClick={() => onSelectTab('map')}
-          className={`flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'map'
               ? isDark 
                 ? 'text-cyan-400 font-bold' 
@@ -64,7 +63,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab('search')}
-          className={`flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'search'
               ? isDark 
                 ? 'text-cyan-400 font-bold' 
@@ -83,41 +82,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           <span className="text-[10px] mt-1 tracking-tight">Search</span>
         </button>
 
-        {/* 3. My Trips */}
-        <button
-          type="button"
-          onClick={() => {
-            if (onOpenMyTrips) onOpenMyTrips();
-            else onSelectTab('trips');
-          }}
-          className={`flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 ${
-            activeTab === 'trips'
-              ? isDark 
-                ? 'text-purple-400 font-bold' 
-                : 'text-indigo-600 font-bold'
-              : 'hover:text-slate-200 dark:hover:text-slate-100'
-          }`}
-          aria-label="My Trips"
-        >
-          <div className="relative">
-            <Compass className="w-5 h-5" />
-            {tripsCount > 0 && (
-              <span className={`absolute -top-1 -right-2 text-[9px] font-bold px-1 rounded-full ${
-                isDark ? 'bg-purple-500 text-white' : 'bg-indigo-600 text-white'
-              }`}>
-                {tripsCount}
-              </span>
-            )}
-          </div>
-          <span className="text-[10px] mt-1 tracking-tight">Trips</span>
-        </button>
-
-        {/* 3. Optimize Action Button (Center Accent) */}
+        {/* 3. Optimize Action Button (Exact Horizontal Center) */}
         <button
           type="button"
           onClick={onOptimizeRoute}
           disabled={stopsCount < 2}
-          className={`flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
             stopsCount < 2 
               ? 'opacity-40 cursor-not-allowed'
               : isOptimized
@@ -145,22 +115,40 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           </span>
         </button>
 
-        {/* 4. Share */}
+        {/* 4. My Trips */}
         <button
           type="button"
-          onClick={onOpenShare}
-          className="flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 hover:text-slate-200 dark:hover:text-slate-100"
-          aria-label="Share Trip"
+          onClick={() => {
+            if (onOpenMyTrips) onOpenMyTrips();
+            else onSelectTab('trips');
+          }}
+          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+            activeTab === 'trips'
+              ? isDark 
+                ? 'text-purple-400 font-bold' 
+                : 'text-indigo-600 font-bold'
+              : 'hover:text-slate-200 dark:hover:text-slate-100'
+          }`}
+          aria-label="My Trips"
         >
-          <Share2 className="w-5 h-5" />
-          <span className="text-[10px] mt-1 tracking-tight">Share</span>
+          <div className="relative">
+            <Compass className="w-5 h-5" />
+            {tripsCount > 0 && (
+              <span className={`absolute -top-1 -right-2 text-[9px] font-bold px-1 rounded-full ${
+                isDark ? 'bg-purple-500 text-white' : 'bg-indigo-600 text-white'
+              }`}>
+                {tripsCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] mt-1 tracking-tight">Trips</span>
         </button>
 
         {/* 5. Profile & Settings */}
         <button
           type="button"
           onClick={onOpenProfile}
-          className="flex flex-col items-center justify-center flex-1 py-1 transition-all duration-150 active:scale-95 hover:text-slate-200 dark:hover:text-slate-100"
+          className="flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 hover:text-slate-200 dark:hover:text-slate-100"
           aria-label="User Profile & Settings"
         >
           <User className="w-5 h-5" />
