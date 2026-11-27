@@ -33,6 +33,7 @@ import {
   geoapifyCalculateRoute 
 } from '../../services/geoapifyService';
 import { useTheme } from '../../context/ThemeContext';
+import { useLiveLocation } from '../../hooks/useLiveLocation';
 import type { SelectedStop, TravelMode, Destination } from '../../types';
 import googleMapsPinIcon from '../../assets/google-maps-pin.png';
 
@@ -160,6 +161,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const prevStopsCountRef = useRef<number>(0);
 
   const { isDark } = useTheme();
+  const liveLocation = useLiveLocation();
   const [status, setStatus] = useState<MapLoadingStatus>('loading');
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [currentTheme, setCurrentTheme] = useState<MapThemeType>(getInitialMapTheme);
@@ -963,8 +965,6 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
     map.setStyle(styleUrl);
   };
 
-  const activeStop = stops.find((s) => s.id === activeStopId);
-
   const isDarkMap = currentTheme === 'dark';
 
   return (
@@ -1107,32 +1107,106 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       {status === 'ready' && (
         <>
           {/* Top-Left HUD Info Pill */}
-          <div className="absolute top-[max(12px,calc(env(safe-area-inset-top,0px)+8px))] left-[max(12px,calc(env(safe-area-inset-left,0px)+8px))] lg:top-4 lg:left-4 z-20 pointer-events-auto max-w-[calc(100vw-110px)] sm:max-w-none">
-            <div className="bg-slate-900/90 backdrop-blur-md border border-slate-800 rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 shadow-xl flex items-center space-x-2 sm:space-x-2.5">
-              <div className="w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
+          <div className="absolute top-[max(12px,calc(env(safe-area-inset-top,0px)+8px))] left-[max(12px,calc(env(safe-area-inset-left,0px)+8px))] lg:top-4 lg:left-4 z-20 pointer-events-auto max-w-[calc(100vw-88px)] sm:max-w-none">
+            <div
+              className={`backdrop-blur-md border rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 shadow-xl flex items-center space-x-2 sm:space-x-2.5 transition-colors ${
+                isDark
+                  ? 'bg-slate-900/90 border-slate-800 text-white'
+                  : 'bg-white/95 border-slate-200 text-slate-900 shadow-md'
+              }`}
+            >
+              <div
+                className={`w-2 sm:w-2.5 h-2 sm:h-2.5 rounded-full flex-shrink-0 ${
+                  liveLocation.status === 'live'
+                    ? 'bg-emerald-400 animate-pulse'
+                    : liveLocation.status === 'locating'
+                    ? 'bg-indigo-400 animate-pulse'
+                    : liveLocation.status === 'stale'
+                    ? 'bg-amber-400'
+                    : 'bg-slate-400'
+                }`}
+              />
               <div className="text-xs min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-white text-xs truncate">
-                    {stops.length === 0 ? 'Mumbai Map' : `${stops.length} Selected Stops`}
+                  <span
+                    className={`font-bold text-xs truncate ${
+                      isDark ? 'text-white' : 'text-slate-900'
+                    }`}
+                  >
+                    {stops.length === 1 ? '1 Selected Stop' : `${stops.length} Selected Stops`}
                   </span>
-                  {stops.length > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-300 font-semibold border border-indigo-500/30 flex-shrink-0">
+                  {liveLocation.status === 'live' && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded font-semibold border flex-shrink-0 ${
+                        isDark
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      }`}
+                    >
                       Live
                     </span>
                   )}
+                  {liveLocation.status === 'stale' && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded font-semibold border flex-shrink-0 ${
+                        isDark
+                          ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          : 'bg-amber-50 text-amber-700 border-amber-200'
+                      }`}
+                    >
+                      Last known location
+                    </span>
+                  )}
                 </div>
-                <div className="text-[10px] sm:text-[11px] text-slate-400 flex items-center gap-1 mt-0.5 min-w-0">
-                  <MapPin className="w-2.5 h-2.5 sm:w-3 sm:h-3 text-cyan-400 flex-shrink-0" />
-                  <span className="truncate max-w-[130px] sm:max-w-[200px]">
-                    {activeStop ? activeStop.name : 'Mumbai (19.0760° N, 72.8777° E)'}
-                  </span>
+                <div
+                  className={`text-[10px] sm:text-[11px] flex items-center gap-1 mt-0.5 min-w-0 ${
+                    isDark ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  <MapPin
+                    className={`w-2.5 h-2.5 sm:w-3 sm:h-3 flex-shrink-0 ${
+                      liveLocation.status === 'live'
+                        ? 'text-emerald-400'
+                        : isDark
+                        ? 'text-cyan-400'
+                        : 'text-indigo-600'
+                    }`}
+                  />
+                  {liveLocation.status === 'locating' ? (
+                    <span className="truncate max-w-[150px] sm:max-w-[220px]">
+                      Locating...
+                    </span>
+                  ) : liveLocation.status === 'live' || liveLocation.status === 'stale' ? (
+                    <span className="truncate max-w-[150px] sm:max-w-[220px]">
+                      {liveLocation.locality || 'Location found'}
+                    </span>
+                  ) : liveLocation.status === 'prompt' ? (
+                    <button
+                      type="button"
+                      onClick={liveLocation.requestLocation}
+                      className={`truncate max-w-[150px] sm:max-w-[220px] font-semibold underline-offset-2 hover:underline text-left cursor-pointer ${
+                        isDark ? 'text-indigo-300' : 'text-indigo-600'
+                      }`}
+                    >
+                      Enable Location
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={liveLocation.requestLocation}
+                      className="truncate max-w-[150px] sm:max-w-[220px] text-left cursor-pointer hover:underline"
+                      title="Tap to retry location"
+                    >
+                      Location unavailable
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Custom Map Toolbar (Positioned below Polarsteps Settings button on mobile) */}
-          <div className={`absolute top-[max(68px,calc(env(safe-area-inset-top,0px)+64px))] right-[max(12px,calc(env(safe-area-inset-right,0px)+12px))] lg:top-4 lg:right-4 z-20 flex flex-col space-y-1 sm:space-y-1.5 backdrop-blur-md p-1 sm:p-1.5 rounded-xl border shadow-xl pointer-events-auto transition-colors ${
+          {/* Custom Map Toolbar */}
+          <div className={`absolute top-[max(12px,calc(env(safe-area-inset-top,0px)+8px))] right-[max(12px,calc(env(safe-area-inset-right,0px)+12px))] lg:top-4 lg:right-4 z-20 flex flex-col space-y-1 sm:space-y-1.5 backdrop-blur-md p-1 sm:p-1.5 rounded-xl border shadow-xl pointer-events-auto transition-colors ${
             isDark ? 'bg-slate-900/90 border-slate-800 text-slate-300' : 'bg-white/95 border-slate-200 text-slate-800 shadow-md'
           }`}>
             {/* Zoom In */}

@@ -40,7 +40,7 @@ import { InstallAppModal } from '../components/Navigation/InstallAppModal';
 import { usePWA } from '../context/PWAContext';
 import { useTheme } from '../context/ThemeContext';
 import { trackTripCreated, trackRouteOptimized } from '../services/analyticsService';
-import { Settings, FolderPlus, MapPin, X } from 'lucide-react';
+import { FolderPlus, MapPin, X } from 'lucide-react';
 
 function queuePendingSyncTrip(trip: TripCollection, userId: string) {
   try {
@@ -1411,31 +1411,6 @@ export const DashboardPage: React.FC = () => {
             mobileView === 'map' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
           }`}
         >
-          {/* Polarsteps Single Floating Settings Icon (Mobile & Tablet) */}
-          <button
-            type="button"
-            onClick={() => setIsSettingsModalOpen(true)}
-            className={`fixed top-4 right-4 z-40 lg:hidden w-11 h-11 rounded-full backdrop-blur-md shadow-lg border flex items-center justify-center transition-all duration-200 active:scale-95 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-              isDark
-                ? 'bg-slate-900/85 text-slate-200 border-slate-700/80 hover:bg-slate-900 hover:text-white shadow-black/40'
-                : 'bg-white/90 text-slate-700 border-slate-200 hover:bg-white hover:text-slate-950 shadow-slate-900/10'
-            }`}
-            style={{
-              marginTop: 'env(safe-area-inset-top, 0px)',
-              marginRight: 'env(safe-area-inset-right, 0px)',
-            }}
-            aria-label="Open Settings"
-            title="Settings & Map Controls"
-            data-testid="polarsteps-settings-button"
-          >
-            <Settings className="w-5 h-5 text-current" />
-            {isSaving ? (
-              <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-indigo-500 border-2 border-white dark:border-slate-900 animate-ping" />
-            ) : autoSaveStatus === 'offline' ? (
-              <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-amber-500 border-2 border-white dark:border-slate-900" />
-            ) : null}
-          </button>
-
           <InteractiveMap
             stops={currentStops}
             activeStopId={activeStopId}
