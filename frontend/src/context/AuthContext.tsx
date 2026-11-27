@@ -1,6 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, isFirebaseConfigured } from '../config/firebase';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   registerWithEmail,
   loginWithEmail,
@@ -17,6 +15,7 @@ import {
   type AuthUser,
 } from '../services/authService';
 import { clearGuestSessionData } from '../services/tripService';
+import { AuthContext } from './authContextInstance';
 
 export interface AuthContextType {
   user: AuthUser | null;
@@ -28,38 +27,22 @@ export interface AuthContextType {
   loginDemo: () => Promise<AuthUser>;
   logout: () => Promise<void>;
   resetPassword: (email: string) => Promise<void>;
-  updateProfile: (data: { displayName?: string; photoURL?: string | null }) => Promise<AuthUser>;
+  updateProfile: (data: {
+    displayName?: string;
+    photoURL?: string | null;
+    coverPhoto?: string | null;
+    hometown?: string;
+  }) => Promise<AuthUser>;
   refreshUserProfile: () => Promise<void>;
   formatAuthError: (error: unknown) => string;
 }
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
-    // If Firebase is configured, listen to Firebase Auth changes
-    if (isFirebaseConfigured && auth) {
-      const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-        if (currentUser) {
-          setUser({
-            uid: currentUser.uid,
-            email: currentUser.email,
-            displayName: currentUser.displayName,
-            photoURL: currentUser.photoURL,
-          });
-        } else {
-          setUser(null);
-        }
-        setLoading(false);
-      });
-
-      return () => unsubscribe();
-    }
-
-    // Otherwise, check for local session
+    // Check for persisted backend session
     const savedDemo = getSavedDemoUser();
     if (savedDemo) {
       setUser(savedDemo);
@@ -78,71 +61,101 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(false);
   }, []);
 
-  const login = async (email: string, pass: string, rememberMe: boolean = true) => {
+  const login = useCallback(async (email: string, pass: string, rememberMe: boolean = true) => {
     clearGuestSessionData();
     const authUser = await loginWithEmail(email, pass, rememberMe);
     setUser(authUser);
     return authUser;
-  };
+  }, []);
 
-  const signup = async (email: string, pass: string, displayName: string, username?: string) => {
+  const signup = useCallback(async (email: string, pass: string, displayName: string, username?: string) => {
     clearGuestSessionData();
     const authUser = await registerWithEmail(email, pass, displayName, username);
     setUser(authUser);
     return authUser;
-  };
+  }, []);
 
-  const loginWithGoogle = async () => {
+  const loginWithGoogle = useCallback(async () => {
     clearGuestSessionData();
     const authUser = await signInWithGoogle();
     setUser(authUser);
     return authUser;
-  };
+  }, []);
 
-  const loginDemo = async () => {
+  const loginDemo = useCallback(async () => {
     const authUser = await quickDemoLogin();
     setUser(authUser);
     return authUser;
-  };
+  }, []);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     clearGuestSessionData();
     await authLogout();
     setUser(null);
-  };
+  }, []);
 
-  const resetPassword = async (email: string) => {
+  const resetPassword = useCallback(async (email: string) => {
     return requestPasswordReset(email);
-  };
+  }, []);
 
-  const updateProfile = async (data: { displayName?: string; photoURL?: string | null }) => {
+  const updateProfile = useCallback(async (data: {
+    displayName?: string;
+    photoURL?: string | null;
+    coverPhoto?: string | null;
+    hometown?: string;
+  }) => {
     const updatedUser = await apiUpdateUserProfile(data);
     setUser(updatedUser);
     return updatedUser;
-  };
+  }, []);
 
-  const refreshUserProfile = async () => {
+  const refreshUserProfile = useCallback(async () => {
     if (!user?.token || user?.isDemo) return;
     const fresh = await fetchCurrentUserProfile(user.token);
     if (fresh) {
-      setUser((prev) => (prev ? { ...prev, ...fresh } : fresh));
+      setUser((prev) => {
+        if (!prev) return fresh;
+        if (
+          prev.displayName === fresh.displayName &&
+          (prev.photoURL || null) === (fresh.photoURL || null) &&
+          (prev.coverPhoto || null) === (fresh.coverPhoto || null) &&
+          (prev.hometown || '') === (fresh.hometown || '')
+        ) {
+          return prev;
+        }
+        return { ...prev, ...fresh };
+      });
     }
-  };
+  }, [user?.token, user?.isDemo]);
 
-  const value: AuthContextType = {
-    user,
-    loading,
-    isConfigured: isFirebaseConfigured,
-    login,
-    signup,
-    loginWithGoogle,
-    loginDemo,
-    logout,
-    resetPassword,
-    updateProfile,
-    refreshUserProfile,
-    formatAuthError: getAuthErrorMessage,
-  };
+  const value: AuthContextType = useMemo(
+    () => ({
+      user,
+      loading,
+      isConfigured: true,
+      login,
+      signup,
+      loginWithGoogle,
+      loginDemo,
+      logout,
+      resetPassword,
+      updateProfile,
+      refreshUserProfile,
+      formatAuthError: getAuthErrorMessage,
+    }),
+    [
+      user,
+      loading,
+      login,
+      signup,
+      loginWithGoogle,
+      loginDemo,
+      logout,
+      resetPassword,
+      updateProfile,
+      refreshUserProfile,
+    ]
+  );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 };

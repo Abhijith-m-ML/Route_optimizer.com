@@ -11,6 +11,7 @@ import { SignupPage } from './pages/SignupPage';
 import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { SearchPage } from './pages/SearchPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { SharedTripPage } from './pages/SharedTripPage';
 
 export const App: React.FC = () => {
@@ -75,6 +76,16 @@ export const App: React.FC = () => {
             element={
               <ProtectedRoute>
                 <SearchPage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Dedicated Profile Page Route */}
+          <Route
+            path="/profile"
+            element={
+              <ProtectedRoute>
+                <ProfilePage />
               </ProtectedRoute>
             }
           />

@@ -1377,7 +1377,7 @@ export const SearchPage: React.FC = () => {
           }
         }}
         onOpenMyTrips={() => setIsMyTripsOpen(true)}
-        onOpenProfile={() => setIsSettingsOpen(true)}
+        onOpenProfile={() => navigate('/profile')}
         tripsCount={trips.length}
       />
 

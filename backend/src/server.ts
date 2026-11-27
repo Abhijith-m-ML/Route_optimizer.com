@@ -120,6 +120,8 @@ export interface UserRecord {
   createdAt: string;
   googleId?: string;
   picture?: string;
+  coverPhoto?: string;
+  hometown?: string;
   authProvider?: 'password' | 'google' | 'linked';
   emailVerified?: boolean;
   updatedAt?: string;
@@ -1091,6 +1093,8 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
         displayName: matchedUser.displayName,
         username: matchedUser.username,
         photoURL: matchedUser.picture || null,
+        coverPhoto: matchedUser.coverPhoto || null,
+        hometown: matchedUser.hometown || '',
         authProvider: matchedUser.authProvider || (matchedUser.googleId ? 'google' : 'password'),
       },
     });
@@ -1227,6 +1231,8 @@ app.post('/api/auth/google', async (req: Request, res: Response) => {
         displayName: user.displayName,
         username: user.username,
         photoURL: user.picture || picture || null,
+        coverPhoto: user.coverPhoto || null,
+        hometown: user.hometown || '',
         authProvider: user.authProvider || 'google',
       },
     });
@@ -1329,43 +1335,78 @@ app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) 
       displayName: user.displayName,
       username: user.username,
       photoURL: user.picture || null,
+      coverPhoto: user.coverPhoto || null,
+      hometown: user.hometown || '',
       authProvider: user.authProvider || (user.googleId ? 'google' : 'password'),
       createdAt: user.createdAt,
     },
   });
 });
 
-// Protected Route: Update user profile (display name and avatar picture)
+function isValidProfileImageInput(val: string, maxBytes: number): boolean {
+  if (val.length > maxBytes) return false;
+  if (val.startsWith('https://')) return true;
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val);
+}
+
+// Protected Route: Update user profile (display name, avatar picture, cover photo, hometown)
 const handleProfileUpdate = async (req: AuthenticatedRequest, res: Response) => {
   const user = req.user!;
-  const { displayName, picture, removePicture } = req.body || {};
+  const { displayName, picture, removePicture, coverPhoto, removeCoverPhoto, hometown } = req.body || {};
 
   if (displayName !== undefined && typeof displayName === 'string') {
     const cleanName = displayName.trim();
-    if (cleanName.length > 0 && cleanName.length <= 100) {
-      user.displayName = cleanName;
+    if (cleanName.length === 0 || cleanName.length > 100) {
+      return res.status(400).json({ error: 'Display name must be between 1 and 100 characters.' });
+    }
+    user.displayName = cleanName;
+  }
+
+  if (hometown !== undefined) {
+    if (hometown === null || (typeof hometown === 'string' && hometown.trim() === '')) {
+      user.hometown = undefined;
+    } else if (typeof hometown === 'string') {
+      const cleanHometown = hometown.trim();
+      if (cleanHometown.length > 120) {
+        return res.status(400).json({ error: 'Hometown must be 120 characters or fewer.' });
+      }
+      user.hometown = cleanHometown;
     }
   }
 
+  let clearPic = false;
   if (removePicture === true || picture === null || picture === '') {
     user.picture = undefined;
-    const dbUser: UserRecord = { ...user, picture: '__CLEAR__' };
-    user.updatedAt = new Date().toISOString();
-    usersMap.set(user.uid, user);
-    persistUsers(usersMap);
-    await saveUserToDb(dbUser).catch(err => console.warn('[RouteWise DB] Profile update error:', err.message));
+    clearPic = true;
   } else if (picture !== undefined && typeof picture === 'string') {
+    if (!isValidProfileImageInput(picture, 450 * 1024)) {
+      return res.status(400).json({ error: 'Invalid or oversized profile image (max ~350 KB after compression).' });
+    }
     user.picture = picture;
-    user.updatedAt = new Date().toISOString();
-    usersMap.set(user.uid, user);
-    persistUsers(usersMap);
-    await saveUserToDb(user).catch(err => console.warn('[RouteWise DB] Profile update error:', err.message));
-  } else {
-    user.updatedAt = new Date().toISOString();
-    usersMap.set(user.uid, user);
-    persistUsers(usersMap);
-    await saveUserToDb(user).catch(err => console.warn('[RouteWise DB] Profile update error:', err.message));
   }
+
+  let clearCover = false;
+  if (removeCoverPhoto === true || coverPhoto === null || coverPhoto === '') {
+    user.coverPhoto = undefined;
+    clearCover = true;
+  } else if (coverPhoto !== undefined && typeof coverPhoto === 'string') {
+    if (!isValidProfileImageInput(coverPhoto, 800 * 1024)) {
+      return res.status(400).json({ error: 'Invalid or oversized cover image (max ~600 KB after compression).' });
+    }
+    user.coverPhoto = coverPhoto;
+  }
+
+  user.updatedAt = new Date().toISOString();
+  usersMap.set(user.uid, user);
+  persistUsers(usersMap);
+
+  const dbUser: UserRecord = {
+    ...user,
+    picture: clearPic ? '__CLEAR__' : user.picture,
+    coverPhoto: clearCover ? '__CLEAR__' : user.coverPhoto,
+    hometown: user.hometown === undefined ? '__CLEAR__' : user.hometown,
+  };
+  await saveUserToDb(dbUser).catch(err => console.warn('[RouteWise DB] Profile update error:', err.message));
 
   res.json({
     success: true,
@@ -1375,6 +1416,8 @@ const handleProfileUpdate = async (req: AuthenticatedRequest, res: Response) => 
       displayName: user.displayName,
       username: user.username,
       photoURL: user.picture || null,
+      coverPhoto: user.coverPhoto || null,
+      hometown: user.hometown || '',
       authProvider: user.authProvider || (user.googleId ? 'google' : 'password'),
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
@@ -1384,6 +1427,31 @@ const handleProfileUpdate = async (req: AuthenticatedRequest, res: Response) => 
 
 app.patch('/api/auth/profile', requireAuth, handleProfileUpdate);
 app.post('/api/auth/profile', requireAuth, handleProfileUpdate);
+
+// Protected Route: Real travel statistics computed from user's persisted trip collections
+app.get('/api/auth/profile-stats', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.user!;
+  const validIds = new Set<string>(
+    [user.uid, user.email, user.username].filter(Boolean).map((v) => String(v).toLowerCase())
+  );
+  const userTrips = Array.from(tripCollectionsMap.values()).filter(
+    (t) => t.userId && validIds.has(String(t.userId).toLowerCase())
+  );
+
+  // Only count genuinely completed trips (no completion flag exists in schema yet, so 0 unless explicitly marked)
+  const tripsCompleted = userTrips.filter((t: any) => t?.isCompleted === true).length;
+  const optimizedRoutes = userTrips.filter((t) => Boolean(t.isOptimized)).length;
+  const savedPlaces = userTrips.reduce((sum, t) => sum + (Array.isArray(t.stops) ? t.stops.length : 0), 0);
+
+  res.json({
+    success: true,
+    stats: {
+      tripsCompleted,
+      optimizedRoutes,
+      savedPlaces,
+    },
+  });
+});
 
 // Protected Route: Dashboard summary requiring valid session/token
 app.get('/api/dashboard/summary', requireAuth, (req: AuthenticatedRequest, res: Response) => {

@@ -3,8 +3,8 @@ import { Map, Compass, Sparkles, User, Search } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 
 export interface MobileBottomNavProps {
-  activeTab: 'map' | 'search' | 'trips' | 'plan';
-  onSelectTab: (tab: 'map' | 'search' | 'trips' | 'plan') => void;
+  activeTab: 'map' | 'search' | 'trips' | 'plan' | 'profile';
+  onSelectTab: (tab: 'map' | 'search' | 'trips' | 'plan' | 'profile') => void;
   onOptimizeRoute?: () => void;
   onOpenShare?: () => void;
   onOpenMyTrips?: () => void;
@@ -147,11 +147,26 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         {/* 5. Profile & Settings */}
         <button
           type="button"
-          onClick={onOpenProfile}
-          className="flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 hover:text-slate-200 dark:hover:text-slate-100"
+          onClick={() => {
+            if (onOpenProfile) onOpenProfile();
+            else onSelectTab('profile');
+          }}
+          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+            activeTab === 'profile'
+              ? isDark
+                ? 'text-cyan-400 font-bold'
+                : 'text-indigo-600 font-bold'
+              : 'hover:text-slate-200 dark:hover:text-slate-100'
+          }`}
           aria-label="User Profile & Settings"
+          data-testid="bottom-nav-profile"
         >
-          <User className="w-5 h-5" />
+          <div className="relative">
+            <User className="w-5 h-5" />
+            {activeTab === 'profile' && (
+              <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-current" />
+            )}
+          </div>
           <span className="text-[10px] mt-1 tracking-tight">Profile</span>
         </button>
       </div>

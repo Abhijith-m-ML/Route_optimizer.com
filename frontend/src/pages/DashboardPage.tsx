@@ -1510,7 +1510,7 @@ export const DashboardPage: React.FC = () => {
         onOptimizeRoute={handleOptimizeRoute}
         onOpenShare={() => setIsShareModalOpen(true)}
         onOpenMyTrips={() => setIsMyTripsModalOpen(true)}
-        onOpenProfile={() => setIsSettingsModalOpen(true)}
+        onOpenProfile={() => navigate('/profile')}
         stopsCount={currentStops.length}
         tripsCount={trips.length}
         isOptimized={isOptimized}

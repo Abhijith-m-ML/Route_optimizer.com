@@ -1,15 +1,3 @@
-import {
-  createUserWithEmailAndPassword,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  sendPasswordResetEmail,
-  updateProfile,
-  setPersistence,
-  browserLocalPersistence,
-  browserSessionPersistence,
-} from 'firebase/auth';
-import { auth, googleProvider, isFirebaseConfigured } from '../config/firebase';
 import { triggerGoogleSignInPopup } from './googleAuth';
 
 import { getBackendUrl, getBackendCandidateUrls, markWorkingBackendUrl } from './tripService';
@@ -20,9 +8,17 @@ export interface AuthUser {
   email: string | null;
   displayName: string | null;
   photoURL?: string | null;
+  coverPhoto?: string | null;
+  hometown?: string;
   username?: string;
   isDemo?: boolean;
   token?: string;
+}
+
+export interface UserTravelStats {
+  tripsCompleted: number;
+  optimizedRoutes: number;
+  savedPlaces: number;
 }
 
 const AUTH_STORAGE_KEY = 'routewise_user_session';
@@ -204,14 +200,21 @@ async function fetchWithBackendCandidates(
     let attempts = 0;
     while (attempts <= maxRetries) {
       attempts++;
+      const externalSignal = options.signal;
+      if (externalSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+
+      const controller = new AbortController();
+      const onExternalAbort = () => controller.abort();
+      externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
         const res = await fetch(`${baseUrl}${path}`, {
           ...options,
           signal: controller.signal,
         });
-        clearTimeout(timer);
 
         // If the server responded with 502, 503, or 504 (transient cloud proxy warming up)
         // and we have retries remaining, wait briefly and retry the same endpoint
@@ -225,16 +228,24 @@ async function fetchWithBackendCandidates(
         markWorkingBackendUrl(baseUrl);
         return res;
       } catch (err: any) {
-        const isAbort = err?.name === 'AbortError' || err?.message?.toLowerCase().includes('abort');
+        // Intentional cancellation by caller (e.g. navigation or StrictMode cleanup): do NOT retry or log error
+        if (externalSignal?.aborted) {
+          throw err;
+        }
+
+        const isTimeoutAbort = err?.name === 'AbortError' || err?.message?.toLowerCase().includes('abort');
         console.warn(`[Vazhikatti Auth] Attempt ${attempts} to ${baseUrl}${path} failed:`, err?.message || err);
         lastError = err;
 
-        // If it timed out while contacting primary cloud backend, give it one more chance if retries remain
-        if (attempts <= maxRetries && isAbort && candidateUrls.indexOf(baseUrl) === 0) {
+        // Only retry on internal timeout or transient network error, never on intentional abort
+        if (attempts <= maxRetries && isTimeoutAbort) {
           await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
-        break; // Move to next candidate URL
+        break;
+      } finally {
+        clearTimeout(timer);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
       }
     }
   }
@@ -259,24 +270,7 @@ export async function registerWithEmail(
     throw new Error('Password must be at least 6 characters.');
   }
 
-  // 1. Firebase Auth (if configured)
-  if (isFirebaseConfigured && auth) {
-    const credential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
-    if (displayName && credential.user) {
-      await updateProfile(credential.user, { displayName });
-    }
-    const authUser: AuthUser = {
-      uid: credential.user.uid,
-      email: credential.user.email,
-      displayName: credential.user.displayName || displayName,
-      username: username?.trim() || email.trim().split('@')[0],
-      photoURL: credential.user.photoURL,
-    };
-    saveDemoUser(authUser);
-    return authUser;
-  }
-
-  // 2. Real Central Backend Registration
+  // Central Backend Registration
   let res: Response;
   try {
     res = await fetchWithBackendCandidates('/api/auth/register', {
@@ -336,30 +330,7 @@ export async function loginWithEmail(
     throw new Error('Password is required.');
   }
 
-  // 1. Firebase Auth (if configured)
-  if (isFirebaseConfigured && auth) {
-    const isEmail = trimmedId.includes('@');
-    const normalizedEmail = isEmail ? trimmedId.toLowerCase() : `${trimmedId}@routewise.in`;
-    const displayName = isEmail ? trimmedId.split('@')[0] : trimmedId;
-    const persistenceType = rememberMe ? browserLocalPersistence : browserSessionPersistence;
-    await setPersistence(auth, persistenceType);
-    const credential = await signInWithEmailAndPassword(auth, normalizedEmail, pass);
-    const authUser: AuthUser = {
-      uid: credential.user.uid,
-      email: credential.user.email,
-      displayName: credential.user.displayName || displayName,
-      username: isEmail ? credential.user.email?.split('@')[0] : trimmedId,
-      photoURL: credential.user.photoURL,
-    };
-    if (rememberMe) {
-      saveDemoUser(authUser);
-    } else {
-      clearDemoUser();
-    }
-    return authUser;
-  }
-
-  // 2. Real Central Backend Login
+  // Central Backend Login
   let res: Response;
   try {
     res = await fetchWithBackendCandidates('/api/auth/login', {
@@ -485,15 +456,50 @@ export async function fetchCurrentUserProfile(token: string): Promise<AuthUser |
     if (!res.ok) return null;
     const data = await res.json();
     if (data?.success && data?.user) {
-      return {
+      const merged: AuthUser = {
         ...data.user,
         token,
-      } as AuthUser;
+      };
+      saveDemoUser(merged);
+      return merged;
     }
     return null;
   } catch {
     return null;
   }
+}
+
+export async function fetchUserTravelStats(
+  token?: string | null,
+  signal?: AbortSignal
+): Promise<UserTravelStats> {
+  if (!token) {
+    throw new Error('Authentication required to load travel statistics.');
+  }
+  const res = await fetchWithBackendCandidates(
+    '/api/auth/profile-stats',
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      signal,
+    },
+    8000,
+    1
+  );
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    throw new Error(errBody?.error || `Unable to load travel statistics (HTTP ${res.status}).`);
+  }
+  const data = await res.json();
+  if (data?.success && data?.stats) {
+    return {
+      tripsCompleted: Number(data.stats.tripsCompleted) || 0,
+      optimizedRoutes: Number(data.stats.optimizedRoutes) || 0,
+      savedPlaces: Number(data.stats.savedPlaces) || 0,
+    };
+  }
+  throw new Error('Invalid travel statistics response from server.');
 }
 
 let googleAuthInProgress: Promise<AuthUser> | null = null;
@@ -510,50 +516,7 @@ export async function signInWithGoogle(): Promise<AuthUser> {
   }
 
   googleAuthInProgress = (async () => {
-    // 1. If Firebase is configured with real credentials, allow Firebase Google auth
-    if (isFirebaseConfigured && auth) {
-      try {
-        const credential = await signInWithPopup(auth, googleProvider);
-        const idToken = await credential.user.getIdToken();
-
-        // Forward Google ID token to central backend for verification and account registration
-        const res = await fetchWithBackendCandidates(
-          '/api/auth/google',
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ idToken }),
-          },
-          45000,
-          2
-        );
-
-        const data = await res.json().catch(() => null);
-        if (res.ok && data?.success && data?.user && data?.token) {
-          const authUser: AuthUser = {
-            uid: data.user.uid,
-            email: data.user.email,
-            displayName: data.user.displayName || credential.user.displayName,
-            username: data.user.username,
-            token: data.token,
-            photoURL: data.user.photoURL || credential.user.photoURL,
-            isDemo: false,
-          };
-          saveDemoUser(authUser);
-          return authUser;
-        }
-      } catch (fbErr: any) {
-        if (fbErr?.code === 'auth/popup-closed-by-user') {
-          throw new Error('Google sign-in was canceled before completion.');
-        }
-        if (fbErr?.code === 'auth/popup-blocked') {
-          throw new Error('Google sign-in popup was blocked by your browser. Please allow popups and try again.');
-        }
-        console.warn('[Vazhikatti Auth] Firebase popup fallback failed, trying direct Google Identity Services:', fbErr);
-      }
-    }
-
-    // 2. Direct Official Google Identity Services OAuth 2.0 Flow
+    // Official Google Identity Services OAuth 2.0 Flow
     const googleTokens = await triggerGoogleSignInPopup();
 
     // Send to backend for official token verification, account registration, and session token issuance
@@ -603,6 +566,8 @@ export async function signInWithGoogle(): Promise<AuthUser> {
       username: data.user.username,
       token: data.token,
       photoURL: data.user.photoURL || null,
+      coverPhoto: data.user.coverPhoto || null,
+      hometown: data.user.hometown || '',
       isDemo: false,
     };
 
@@ -621,6 +586,8 @@ export async function signInWithGoogle(): Promise<AuthUser> {
 export async function updateUserProfile(data: {
   displayName?: string;
   photoURL?: string | null;
+  coverPhoto?: string | null;
+  hometown?: string;
 }): Promise<AuthUser> {
   const saved = getSavedDemoUser();
 
@@ -630,52 +597,46 @@ export async function updateUserProfile(data: {
       ...saved,
       displayName: data.displayName !== undefined ? data.displayName : saved.displayName,
       photoURL: data.photoURL !== undefined ? data.photoURL : saved.photoURL,
+      coverPhoto: data.coverPhoto !== undefined ? data.coverPhoto : saved.coverPhoto,
+      hometown: data.hometown !== undefined ? data.hometown : saved.hometown,
     };
     saveDemoUser(updated);
     return updated;
   }
 
-  // Update Firebase profile if configured and user is signed in
-  if (isFirebaseConfigured && auth?.currentUser) {
-    try {
-      await updateProfile(auth.currentUser, {
-        displayName: data.displayName || undefined,
-        photoURL: data.photoURL === null ? '' : (data.photoURL || undefined),
-      });
-    } catch (err) {
-      console.warn('[Vazhikatti Auth] Firebase updateProfile warning:', err);
-    }
-  }
-
   // Update central backend profile
   const token = saved?.token;
   if (token) {
-    try {
-      const res = await fetchWithBackendCandidates('/api/auth/profile', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          displayName: data.displayName,
-          picture: data.photoURL,
-          removePicture: data.photoURL === null,
-        }),
-      });
+    const res = await fetchWithBackendCandidates('/api/auth/profile', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        displayName: data.displayName,
+        picture: data.photoURL,
+        removePicture: data.photoURL === null,
+        coverPhoto: data.coverPhoto,
+        removeCoverPhoto: data.coverPhoto === null,
+        hometown: data.hometown,
+      }),
+    });
 
-      const resData = await res.json().catch(() => null);
-      if (res.ok && resData?.user) {
-        const updated: AuthUser = {
-          ...saved,
-          displayName: resData.user.displayName || (data.displayName ?? saved.displayName),
-          photoURL: resData.user.photoURL ?? null,
-        };
-        saveDemoUser(updated);
-        return updated;
-      }
-    } catch (err) {
-      console.warn('[Vazhikatti Auth] Backend profile update warning:', err);
+    const resData = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(resData?.error || `Failed to update profile (Status ${res.status}).`);
+    }
+    if (resData?.user) {
+      const updated: AuthUser = {
+        ...saved,
+        displayName: resData.user.displayName || (data.displayName ?? saved.displayName),
+        photoURL: resData.user.photoURL ?? null,
+        coverPhoto: resData.user.coverPhoto ?? null,
+        hometown: resData.user.hometown ?? '',
+      };
+      saveDemoUser(updated);
+      return updated;
     }
   }
 
@@ -684,6 +645,8 @@ export async function updateUserProfile(data: {
     ...saved!,
     displayName: data.displayName !== undefined ? data.displayName : (saved?.displayName || 'Traveler'),
     photoURL: data.photoURL !== undefined ? data.photoURL : (saved?.photoURL || null),
+    coverPhoto: data.coverPhoto !== undefined ? data.coverPhoto : (saved?.coverPhoto || null),
+    hometown: data.hometown !== undefined ? data.hometown : (saved?.hometown || ''),
   };
   saveDemoUser(updated);
   return updated;
@@ -710,20 +673,11 @@ export async function quickDemoLogin(): Promise<AuthUser> {
  */
 export async function logout(): Promise<void> {
   clearDemoUser();
-  if (auth && isFirebaseConfigured) {
-    await signOut(auth);
-  }
 }
 
 /**
  * Send password reset email
  */
-export async function requestPasswordReset(email: string): Promise<void> {
-  if (!isFirebaseConfigured || !auth) {
-    // Simulate brief network delay and success
-    await new Promise((resolve) => setTimeout(resolve, 400));
-    return;
-  }
-
-  return sendPasswordResetEmail(auth, email);
+export async function requestPasswordReset(_email: string): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 400));
 }

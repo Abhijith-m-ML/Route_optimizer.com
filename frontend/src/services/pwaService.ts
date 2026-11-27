@@ -145,13 +145,19 @@ export function onInstallPromptChange(callback: () => void): () => void {
   };
 }
 
+let serviceWorkerInitialized = false;
+
 /**
- * Registers the Service Worker and sets up update listeners
+ * Registers the Service Worker and sets up update listeners (idempotent across StrictMode/re-mounts)
  */
 export function registerServiceWorker(onUpdateFound?: () => void): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     return;
   }
+  if (serviceWorkerInitialized) {
+    return;
+  }
+  serviceWorkerInitialized = true;
 
   const runRegistration = () => {
     const swUrl = '/sw.js';

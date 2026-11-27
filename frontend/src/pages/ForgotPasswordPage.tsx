@@ -6,7 +6,6 @@ import {
   ArrowLeft, 
   AlertCircle, 
   CheckCircle2, 
-  Info,
   Send
 } from 'lucide-react';
 
@@ -16,7 +15,7 @@ export const ForgotPasswordPage: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
-  const { resetPassword, isConfigured, formatAuthError } = useAuth();
+  const { resetPassword, formatAuthError } = useAuth();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,17 +78,6 @@ export const ForgotPasswordPage: React.FC = () => {
             Enter your registered email and we'll send you a recovery link.
           </p>
         </div>
-
-        {/* Configuration Notice */}
-        {!isConfigured && (
-          <div className="mt-6 bg-amber-950/40 border border-amber-500/40 rounded-2xl p-3.5 text-xs text-amber-200/90 flex items-start gap-2.5">
-            <Info className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
-            <div className="leading-relaxed">
-              <span className="font-semibold text-amber-300">Firebase Setup Notice: </span>
-              Live Firebase credentials are not yet configured in <code className="bg-amber-900/60 px-1 py-0.5 rounded text-[11px] text-amber-100 font-mono">frontend/.env</code>.
-            </div>
-          </div>
-        )}
 
         {/* Form Card */}
         <div className="mt-6 bg-slate-900/90 backdrop-blur-xl py-8 px-6 sm:px-8 border border-slate-800 rounded-3xl shadow-2xl">

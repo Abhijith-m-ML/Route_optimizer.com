@@ -74,9 +74,16 @@ export async function initDatabaseSchema(): Promise<void> {
         updated_at TIMESTAMPTZ DEFAULT NOW(),
         google_id VARCHAR(128),
         picture TEXT,
+        cover_photo TEXT,
+        hometown VARCHAR(160),
         auth_provider VARCHAR(32) DEFAULT 'password',
         email_verified BOOLEAN DEFAULT FALSE
       );
+    `);
+
+    await client.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS cover_photo TEXT;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS hometown VARCHAR(160);
     `);
 
     await client.query(`
@@ -187,6 +194,8 @@ export async function loadUsersFromDb(): Promise<Map<string, UserRecord>> {
         updated_at as "updatedAt",
         google_id as "googleId",
         picture,
+        cover_photo as "coverPhoto",
+        hometown,
         auth_provider as "authProvider",
         email_verified as "emailVerified"
       FROM users
@@ -203,6 +212,8 @@ export async function loadUsersFromDb(): Promise<Map<string, UserRecord>> {
         updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : undefined,
         googleId: row.googleId || undefined,
         picture: row.picture || undefined,
+        coverPhoto: row.coverPhoto || undefined,
+        hometown: row.hometown || undefined,
         authProvider: (row.authProvider as any) || 'password',
         emailVerified: Boolean(row.emailVerified),
       });
@@ -224,9 +235,9 @@ export async function saveUserToDb(user: UserRecord): Promise<void> {
       `
       INSERT INTO users (
         uid, email, username, display_name, password_hash,
-        created_at, updated_at, google_id, picture, auth_provider, email_verified
+        created_at, updated_at, google_id, picture, cover_photo, hometown, auth_provider, email_verified
       )
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
       ON CONFLICT (uid) DO UPDATE SET
         email = EXCLUDED.email,
         username = EXCLUDED.username,
@@ -238,6 +249,16 @@ export async function saveUserToDb(user: UserRecord): Promise<void> {
           WHEN EXCLUDED.picture = '__CLEAR__' THEN NULL
           WHEN EXCLUDED.picture IS NOT NULL AND EXCLUDED.picture != '' THEN EXCLUDED.picture
           ELSE users.picture
+        END,
+        cover_photo = CASE
+          WHEN EXCLUDED.cover_photo = '__CLEAR__' THEN NULL
+          WHEN EXCLUDED.cover_photo IS NOT NULL AND EXCLUDED.cover_photo != '' THEN EXCLUDED.cover_photo
+          ELSE users.cover_photo
+        END,
+        hometown = CASE
+          WHEN EXCLUDED.hometown = '__CLEAR__' THEN NULL
+          WHEN EXCLUDED.hometown IS NOT NULL AND EXCLUDED.hometown != '' THEN EXCLUDED.hometown
+          ELSE users.hometown
         END,
         auth_provider = EXCLUDED.auth_provider,
         email_verified = EXCLUDED.email_verified
@@ -252,6 +273,8 @@ export async function saveUserToDb(user: UserRecord): Promise<void> {
         user.updatedAt || new Date().toISOString(),
         user.googleId || null,
         user.picture || null,
+        user.coverPhoto || null,
+        user.hometown || null,
         user.authProvider || 'password',
         Boolean(user.emailVerified),
       ]

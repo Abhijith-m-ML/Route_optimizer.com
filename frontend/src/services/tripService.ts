@@ -1,6 +1,4 @@
 import type { SelectedStop, TravelMode, SharedTripData, TripCollection, AllTripsPreferences } from '../types';
-import { db } from '../config/firebase';
-import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { deduplicateStops } from '../utils/placeMatching';
 
 export interface SavedTrip {
@@ -143,93 +141,22 @@ export function markWorkingBackendUrl(url: string): void {
 }
 
 /**
- * Returns candidate backend URLs to attempt in order of preference.
- * Enables automatic seamless failover between local server and cloud backend.
+ * Returns the single configured backend URL for the active environment.
+ * Local development uses http://localhost:5000 (or VITE_BACKEND_URL);
+ * Production uses VITE_BACKEND_URL (or the configured production backend).
+ * Never falls back to obsolete or unverified historical Render URLs.
  */
 export function getBackendCandidateUrls(): string[] {
-  const candidates: string[] = [];
-  
-  if (typeof window !== 'undefined') {
-    // 1. Explicit override in localStorage
-    try {
-      const custom = localStorage.getItem('routewise_backend_url')?.trim();
-      if (custom && custom.startsWith('http')) {
-        candidates.push(custom.replace(/\/+$/, ''));
-      }
-    } catch {}
-
-    // 2. Known active backend from current browser session
-    try {
-      const active = sessionStorage.getItem('routewise_active_backend')?.trim();
-      if (active && active.startsWith('http') && !candidates.includes(active)) {
-        candidates.push(active.replace(/\/+$/, ''));
-      }
-    } catch {}
-  }
-
-  const primary = getBackendUrl();
-  if (!candidates.includes(primary)) {
-    candidates.push(primary);
-  }
-
-  const fallbacks = [
-    'https://vazhikatti-06we.onrender.com',
-    'https://vazhikatti-gfuq.onrender.com',
-    'https://vazhikatti-backend.onrender.com',
-    'https://routewise-backend.onrender.com',
-    'https://vazhikatti.onrender.com',
-  ];
-
-  for (const fb of fallbacks) {
-    if (!candidates.includes(fb)) {
-      candidates.push(fb);
-    }
-  }
-
-  const localUrl = 'http://localhost:5000';
-  const isLocalhost =
-    typeof window !== 'undefined' &&
-    (window.location.hostname === 'localhost' ||
-     window.location.hostname === '127.0.0.1' ||
-     window.location.hostname === '');
-
-  if (isLocalhost && !candidates.includes(localUrl)) {
-    candidates.unshift(localUrl);
-  }
-
-  return candidates;
+  return [getBackendUrl()];
 }
 
 /**
- * Retrieve saved trip from Cloud (Firebase Firestore or Backend API for cross-device sync)
+ * Retrieve saved trip from Cloud (Backend API for cross-device sync)
  */
 export async function getSavedTripFromCloud(userId?: string | null): Promise<SavedTrip | null> {
   const cleanId = userId ? userId.toLowerCase().replace(/[^a-z0-9_-]/g, '_') : 'default';
 
-  // 1. Try Firebase Firestore (if configured)
-  if (db && userId) {
-    try {
-      const tripDocRef = doc(db, 'trips', cleanId);
-      const snap = await getDoc(tripDocRef);
-      if (snap.exists()) {
-        const data = snap.data() as SavedTrip;
-        if (data && Array.isArray(data.stops)) {
-          try {
-            if (isExplicitAuthUser(userId)) {
-              localStorage.setItem(`${STORAGE_PREFIX}${userId!.toLowerCase()}`, JSON.stringify(data));
-            } else {
-              localStorage.setItem(GLOBAL_STORAGE_KEY, JSON.stringify(data));
-            }
-          } catch {}
-          return data;
-        }
-      }
-    } catch (err) {
-      console.warn('[RouteWise] Cloud trip fetch non-fatal error:', err);
-    }
-  }
-
-  // 2. Try Backend API (enables laptop <-> phone synchronization with automatic fallback)
+  // Try Backend API (enables laptop <-> phone synchronization)
   for (const backendUrl of getBackendCandidateUrls()) {
     try {
       const res = await fetch(`${backendUrl}/api/trips/${cleanId}`);
@@ -295,18 +222,7 @@ export async function saveTripToStorage(
     console.warn('[RouteWise] Failed to save trip to localStorage:', err);
   }
 
-  // 2. Cloud persistence: Firebase Firestore (cross-device sync between laptop & phone)
-  if (db && userId) {
-    try {
-      const cleanId = userId.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-      const tripDocRef = doc(db, 'trips', cleanId);
-      await setDoc(tripDocRef, trip, { merge: true });
-    } catch (firebaseErr) {
-      console.warn('[RouteWise] Cloud sync to Firestore failed:', firebaseErr);
-    }
-  }
-
-  // 3. Secondary persistence: Backend API (cross-device sync via candidate backends)
+  // 2. Backend persistence (cross-device sync)
   for (const backendUrl of getBackendCandidateUrls()) {
     try {
       const res = await fetch(`${backendUrl}/api/trips`, {
@@ -332,14 +248,6 @@ export async function clearSavedTrip(userId?: string | null): Promise<void> {
     localStorage.removeItem(GLOBAL_STORAGE_KEY);
   } catch (err) {
     console.error('[RouteWise] Failed to clear saved trip from localStorage:', err);
-  }
-
-  if (db && userId) {
-    try {
-      const cleanId = userId.toLowerCase().replace(/[^a-z0-9_-]/g, '_');
-      const tripDocRef = doc(db, 'trips', cleanId);
-      await deleteDoc(tripDocRef);
-    } catch {}
   }
 
   // Clear from backend API
