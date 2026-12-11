@@ -34,8 +34,14 @@ function isNonCacheable(url) {
   const pathname = url.pathname;
   const hostname = url.hostname;
 
-  // 1. Backend REST API calls
-  if (pathname.startsWith('/api/')) return true;
+  // 1. Backend REST API calls & version/manifest/SW endpoints
+  if (
+    pathname.startsWith('/api/') ||
+    pathname === '/sw.js' ||
+    pathname === '/version.json'
+  ) {
+    return true;
+  }
 
   // 2. Firebase / Google Identity Authentication
   if (
@@ -108,11 +114,16 @@ self.addEventListener('activate', (event) => {
 });
 
 // -------------------------------------------------------------
-// User-Triggered Update Handler (Skip Waiting)
+// User-Triggered Update Handler (Skip Waiting) & Version Query
 // -------------------------------------------------------------
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  } else if (event.data.type === 'GET_VERSION' && event.ports?.[0]) {
+    event.ports[0].postMessage({
+      version: typeof APP_VERSION !== 'undefined' ? APP_VERSION : CACHE_VERSION,
+    });
   }
 });
 
@@ -135,14 +146,17 @@ self.addEventListener('fetch', (event) => {
     return; // Let browser perform native network request
   }
 
-  // Strategy A: HTML Navigation Requests (Network First, Cache Fallback for Offline App Shell)
+  // Strategy A: HTML Navigation Requests (Network First with no-store, Cache Fallback for Offline App Shell)
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-store' }))
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const clone = networkResponse.clone();
-            caches.open(STATIC_CACHE).then((cache) => cache.put(request, clone));
+            caches.open(STATIC_CACHE).then((cache) => {
+              cache.put(request, clone);
+              cache.put('/index.html', networkResponse.clone());
+            });
           }
           return networkResponse;
         })
@@ -210,10 +224,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Default: Fall through to standard fetch
+  // Default: Network-First with cache fallback so non-hashed assets stay fresh
   event.respondWith(
-    caches.match(request).then((cachedResponse) => {
-      return cachedResponse || fetch(request);
-    })
+    fetch(request).catch(() => caches.match(request))
   );
 });

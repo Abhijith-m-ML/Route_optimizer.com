@@ -63,7 +63,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const { isInstalled, canInstall, isIOS, openInstallModal, promptInstall, hasUpdate, applyUpdate } = usePWA();
+  const { isInstalled, canInstall, isIOS, openInstallModal, promptInstall, hasUpdate, applyUpdate, appVersion } = usePWA();
   const navigate = useNavigate();
 
   if (!isOpen) return null;
@@ -674,8 +674,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             isDark ? 'border-slate-800/80 bg-slate-950/40 text-slate-500' : 'border-slate-200/80 bg-slate-50/60 text-slate-400'
           }`}
         >
-          <p className="text-[10px] font-semibold">
-            Vazhikatti Route Optimizer • Auto-Saving Enabled
+          <p className="text-[10px] font-semibold" data-testid="settings-app-version">
+            Vazhikatti Route Optimizer • v{appVersion.version}
           </p>
         </div>
       </div>

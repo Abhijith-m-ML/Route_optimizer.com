@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { usePWA } from '../context/PWAContext';
 import type { Destination, SelectedStop, TripCollection } from '../types';
 import { 
   getSearchHistory, 
@@ -78,6 +79,7 @@ function getCollectionCardTheme(tripId: string) {
 export const SearchPage: React.FC = () => {
   const { user, refreshUserProfile } = useAuth();
   const { isDark } = useTheme();
+  const { checkForUpdate, setUnsavedOperation } = usePWA();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
@@ -158,13 +160,20 @@ export const SearchPage: React.FC = () => {
     const [remoteTrips] = await Promise.all([
       fetchUserTrips(userId, user?.token),
       refreshUserProfile(),
+      checkForUpdate(true),
     ]);
     if (!Array.isArray(remoteTrips)) {
       throw new Error('Unable to refresh');
     }
     setTrips(remoteTrips);
     saveLocalTrips(remoteTrips, userId);
-  }, [userId, user?.token, refreshUserProfile]);
+  }, [userId, user?.token, refreshUserProfile, checkForUpdate]);
+
+  useEffect(() => {
+    const busy = Boolean(addingDestId) || isCreateTripOpen || Boolean(addToFileDestination);
+    setUnsavedOperation('search', busy);
+    return () => setUnsavedOperation('search', false);
+  }, [addingDestId, isCreateTripOpen, addToFileDestination, setUnsavedOperation]);
 
   const pullToRefresh = usePullToRefresh({
     onRefresh: handlePullRefresh,

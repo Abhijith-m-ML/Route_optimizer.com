@@ -38,7 +38,7 @@ import type { ToastMessage } from '../components/Toast';
 export const ProfilePage: React.FC = () => {
   const { user, logout, refreshUserProfile } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const { isInstalled, canInstall, openInstallModal, promptInstall } = usePWA();
+  const { isInstalled, canInstall, openInstallModal, promptInstall, appVersion, checkForUpdate } = usePWA();
   const navigate = useNavigate();
 
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
@@ -142,8 +142,8 @@ export const ProfilePage: React.FC = () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       throw new Error('Offline');
     }
-    await loadProfileData();
-  }, [loadProfileData]);
+    await Promise.all([loadProfileData(), checkForUpdate(true)]);
+  }, [loadProfileData, checkForUpdate]);
 
   const pullToRefresh = usePullToRefresh({
     onRefresh: handlePullRefresh,
@@ -678,8 +678,8 @@ export const ProfilePage: React.FC = () => {
             <p className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
               Vazhikatti helps you organize destinations into trip collections, optimize multi-stop routes, and share itineraries across your devices.
             </p>
-            <p className={`text-[11px] ${isDark ? 'text-slate-500' : 'text-slate-400'}`}>
-              Version 1.0.0
+            <p className={`text-[11px] font-mono ${isDark ? 'text-slate-500' : 'text-slate-400'}`} data-testid="about-app-version">
+              Version {appVersion.version}
             </p>
           </div>
         </div>

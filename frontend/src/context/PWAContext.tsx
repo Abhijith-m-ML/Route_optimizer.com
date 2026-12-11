@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import {
   isRunningStandalone,
   isIOSDevice,
@@ -9,6 +9,9 @@ import {
   onInstallPromptChange,
   registerServiceWorker,
   applyAppUpdate,
+  checkForAppUpdate,
+  APP_VERSION_INFO,
+  type AppVersionInfo,
 } from '../services/pwaService';
 import { trackPWAInstalled } from '../services/analyticsService';
 
@@ -19,11 +22,15 @@ export interface PWAContextType {
   isIOSSafari: boolean;
   isAndroid: boolean;
   hasUpdate: boolean;
+  isUpdating: boolean;
+  appVersion: AppVersionInfo;
   isInstallModalOpen: boolean;
   openInstallModal: () => void;
   closeInstallModal: () => void;
   promptInstall: () => Promise<void>;
   applyUpdate: () => void;
+  checkForUpdate: (force?: boolean) => Promise<boolean>;
+  setUnsavedOperation: (key: string, isBusy: boolean) => void;
 }
 
 const PWAContext = createContext<PWAContextType | undefined>(undefined);
@@ -32,7 +39,12 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
   const [canInstall, setCanInstall] = useState<boolean>(false);
   const [hasUpdate, setHasUpdate] = useState<boolean>(false);
+  const [isUpdating, setIsUpdating] = useState<boolean>(false);
+  const [hasUnsavedOperations, setHasUnsavedOperations] = useState<boolean>(false);
   const [isInstallModalOpen, setIsInstallModalOpen] = useState<boolean>(false);
+  const busyKeysRef = useRef<Set<string>>(new Set());
+  const autoApplyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasTriggeredUpdateRef = useRef<boolean>(false);
 
   const isIOS = isIOSDevice();
   const isSafari = isIOSSafari();
@@ -61,7 +73,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCanInstall(canTriggerNativeInstall());
     });
 
-    // 4. Register Service Worker with update detection
+    // 4. Register Service Worker with automatic update detection
     registerServiceWorker(() => {
       setHasUpdate(true);
     });
@@ -69,7 +81,36 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       mediaQuery.removeEventListener?.('change', handleDisplayChange);
       unsubscribePrompt();
+      if (autoApplyTimerRef.current) {
+        clearTimeout(autoApplyTimerRef.current);
+      }
     };
+  }, []);
+
+  // Automatically apply waiting update when no unsaved edits/operations are active
+  useEffect(() => {
+    if (!hasUpdate || hasUnsavedOperations || hasTriggeredUpdateRef.current) return;
+
+    hasTriggeredUpdateRef.current = true;
+    setIsUpdating(true);
+    autoApplyTimerRef.current = setTimeout(() => {
+      applyAppUpdate();
+      // Safety fallback: never leave the Updating pill stuck if controllerchange does not fire
+      setTimeout(() => {
+        setIsUpdating(false);
+        setHasUpdate(false);
+        hasTriggeredUpdateRef.current = false;
+      }, 4000);
+    }, 650);
+  }, [hasUpdate, hasUnsavedOperations]);
+
+  const setUnsavedOperation = useCallback((key: string, isBusy: boolean) => {
+    if (isBusy) {
+      busyKeysRef.current.add(key);
+    } else {
+      busyKeysRef.current.delete(key);
+    }
+    setHasUnsavedOperations(busyKeysRef.current.size > 0);
   }, []);
 
   const openInstallModal = useCallback(() => {
@@ -93,10 +134,19 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // If native prompt is unavailable (e.g. iOS or manual browser), open the visual guide modal
       setIsInstallModalOpen(true);
     }
-  }, []);
+  }, [isAndroid]);
 
   const handleApplyUpdate = useCallback(() => {
+    setIsUpdating(true);
     applyAppUpdate();
+  }, []);
+
+  const handleCheckForUpdate = useCallback(async (force = false) => {
+    const found = await checkForAppUpdate(force);
+    if (found) {
+      setHasUpdate(true);
+    }
+    return found;
   }, []);
 
   return (
@@ -108,14 +158,29 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isIOSSafari: isSafari,
         isAndroid,
         hasUpdate,
+        isUpdating,
+        appVersion: APP_VERSION_INFO,
         isInstallModalOpen,
         openInstallModal,
         closeInstallModal,
         promptInstall,
         applyUpdate: handleApplyUpdate,
+        checkForUpdate: handleCheckForUpdate,
+        setUnsavedOperation,
       }}
     >
       {children}
+      {isUpdating && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="pwa-updating-toast"
+          className="fixed top-[max(14px,env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 z-[60] px-3.5 py-1.5 rounded-full bg-slate-900/95 text-white text-xs font-semibold shadow-xl border border-slate-700/80 backdrop-blur-md flex items-center gap-2 pointer-events-none"
+        >
+          <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+          <span>Updating Vazhikatti...</span>
+        </div>
+      )}
     </PWAContext.Provider>
   );
 };

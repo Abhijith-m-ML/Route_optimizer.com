@@ -145,7 +145,106 @@ export function onInstallPromptChange(callback: () => void): () => void {
   };
 }
 
+export interface AppVersionInfo {
+  version: string;
+  commit: string;
+  builtAt: string;
+}
+
+export const APP_VERSION_INFO: AppVersionInfo = {
+  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev',
+  commit: typeof __APP_COMMIT__ !== 'undefined' ? __APP_COMMIT__ : 'local',
+  builtAt: typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : '',
+};
+
+/**
+ * Fetches /version.json bypassing browser/SW caches to compare running vs. deployed build.
+ */
+export async function fetchLatestDeployedVersion(): Promise<AppVersionInfo | null> {
+  if (typeof window === 'undefined' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    return null;
+  }
+  try {
+    const res = await fetch(`/version.json?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) return null;
+    const data = await res.json();
+    if (data && typeof data.version === 'string') {
+      return data as AppVersionInfo;
+    }
+  } catch {}
+  return null;
+}
+
 let serviceWorkerInitialized = false;
+let activeRegistration: ServiceWorkerRegistration | null = null;
+let updateFoundCallback: (() => void) | undefined;
+let lastUpdateCheckAt = 0;
+let inFlightUpdateCheck: Promise<boolean> | null = null;
+
+const MIN_UPDATE_CHECK_INTERVAL_MS = 15 * 1000;
+const PERIODIC_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
+const SW_RELOAD_GUARD_KEY = 'vazhikatti_last_sw_reload';
+const SW_RELOAD_COOLDOWN_MS = 10 * 1000;
+
+function notifyIfWaiting(registration: ServiceWorkerRegistration | null): boolean {
+  if (registration?.waiting && navigator.serviceWorker.controller) {
+    updateFoundCallback?.();
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks for a new Service Worker or deployed version, throttled to prevent duplicate requests.
+ * Returns true if an update is waiting/ready.
+ */
+export async function checkForAppUpdate(force = false): Promise<boolean> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
+    return false;
+  }
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return false;
+  }
+  if (inFlightUpdateCheck) {
+    return inFlightUpdateCheck;
+  }
+  const now = Date.now();
+  if (!force && now - lastUpdateCheckAt < MIN_UPDATE_CHECK_INTERVAL_MS) {
+    return notifyIfWaiting(activeRegistration);
+  }
+
+  lastUpdateCheckAt = now;
+  inFlightUpdateCheck = (async () => {
+    try {
+      const reg = activeRegistration || (await navigator.serviceWorker.getRegistration('/'));
+      if (!reg) return false;
+      activeRegistration = reg;
+
+      if (notifyIfWaiting(reg)) {
+        return true;
+      }
+
+      await reg.update();
+
+      if (notifyIfWaiting(reg)) {
+        return true;
+      }
+
+      return false;
+    } catch {
+      return false;
+    } finally {
+      inFlightUpdateCheck = null;
+    }
+  })();
+
+  return inFlightUpdateCheck;
+}
 
 /**
  * Registers the Service Worker and sets up update listeners (idempotent across StrictMode/re-mounts)
@@ -154,41 +253,59 @@ export function registerServiceWorker(onUpdateFound?: () => void): void {
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) {
     return;
   }
+  updateFoundCallback = onUpdateFound;
   if (serviceWorkerInitialized) {
+    notifyIfWaiting(activeRegistration);
     return;
   }
   serviceWorkerInitialized = true;
+
+  const watchInstallingWorker = (registration: ServiceWorkerRegistration) => {
+    const installingWorker = registration.installing;
+    if (!installingWorker) return;
+
+    installingWorker.addEventListener('statechange', () => {
+      if (installingWorker.state === 'installed') {
+        if (navigator.serviceWorker.controller) {
+          console.log('[Vazhikatti PWA] New update is ready to activate');
+          updateFoundCallback?.();
+        } else {
+          console.log('[Vazhikatti PWA] Content is cached for offline use');
+        }
+      }
+    });
+  };
 
   const runRegistration = () => {
     const swUrl = '/sw.js';
 
     navigator.serviceWorker
-      .register(swUrl, { scope: '/' })
+      .register(swUrl, { scope: '/', updateViaCache: 'none' })
       .then((registration) => {
+        activeRegistration = registration;
         console.log('[Vazhikatti PWA] Service Worker registered with scope:', registration.scope);
 
-        // Check for updates periodically (every 1 hour)
-        setInterval(() => {
-          registration.update().catch(() => {});
-        }, 60 * 60 * 1000);
+        // If a waiting worker already exists from a previous session, notify immediately
+        notifyIfWaiting(registration);
+
+        // If a worker is already installing, track it
+        if (registration.installing) {
+          watchInstallingWorker(registration);
+        }
 
         registration.addEventListener('updatefound', () => {
-          const installingWorker = registration.installing;
-          if (!installingWorker) return;
-
-          installingWorker.addEventListener('statechange', () => {
-            if (installingWorker.state === 'installed') {
-              if (navigator.serviceWorker.controller) {
-                // New update available
-                console.log('[Vazhikatti PWA] New update is available');
-                onUpdateFound?.();
-              } else {
-                // Content cached for offline use for the first time
-                console.log('[Vazhikatti PWA] Content is cached for offline use');
-              }
-            }
-          });
+          watchInstallingWorker(registration);
         });
+
+        // Initial update check on startup
+        checkForAppUpdate(true).catch(() => {});
+
+        // Periodic update check while app is active
+        setInterval(() => {
+          if (document.visibilityState === 'visible') {
+            checkForAppUpdate(false).catch(() => {});
+          }
+        }, PERIODIC_UPDATE_INTERVAL_MS);
       })
       .catch((error) => {
         console.warn('[Vazhikatti PWA] Service Worker registration failed:', error);
@@ -198,16 +315,41 @@ export function registerServiceWorker(onUpdateFound?: () => void): void {
   if (document.readyState === 'complete') {
     runRegistration();
   } else {
-    window.addEventListener('load', runRegistration);
+    window.addEventListener('load', runRegistration, { once: true });
   }
 
-  // Reload window when new service worker takes over
+  // Check for updates when returning from background (Android, iOS PWA, desktop)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      checkForAppUpdate(false).catch(() => {});
+    }
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      checkForAppUpdate(false).catch(() => {});
+    }
+  });
+
+  // Check for updates when internet connection is restored
+  window.addEventListener('online', () => {
+    checkForAppUpdate(true).catch(() => {});
+  });
+
+  // Reload window once when new service worker takes control (with loop protection)
   let refreshing = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (!refreshing) {
-      refreshing = true;
-      window.location.reload();
-    }
+    if (refreshing) return;
+    try {
+      const lastReload = Number(sessionStorage.getItem(SW_RELOAD_GUARD_KEY) || '0');
+      if (lastReload && Date.now() - lastReload < SW_RELOAD_COOLDOWN_MS) {
+        console.warn('[Vazhikatti PWA] Skipping reload to prevent controllerchange loop');
+        return;
+      }
+      sessionStorage.setItem(SW_RELOAD_GUARD_KEY, String(Date.now()));
+    } catch {}
+    refreshing = true;
+    window.location.reload();
   });
 }
 
@@ -220,11 +362,15 @@ export function applyAppUpdate(): void {
     return;
   }
 
-  navigator.serviceWorker.getRegistration().then((reg) => {
+  navigator.serviceWorker.getRegistration('/').then((reg) => {
     if (reg && reg.waiting) {
       reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-    } else {
-      window.location.reload();
+    } else if (reg) {
+      reg.update().then(() => {
+        if (reg.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+      }).catch(() => {});
     }
   });
 }

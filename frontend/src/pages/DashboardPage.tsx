@@ -82,7 +82,7 @@ function clearPendingSyncPrefs(userId: string) {
 export const DashboardPage: React.FC = () => {
   const { user, refreshUserProfile } = useAuth();
   const { isDark } = useTheme();
-  const { isInstallModalOpen, closeInstallModal, hasUpdate, applyUpdate } = usePWA();
+  const { isInstallModalOpen, closeInstallModal, hasUpdate, isUpdating, applyUpdate, checkForUpdate, setUnsavedOperation } = usePWA();
   const navigate = useNavigate();
   const location = useLocation();
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
@@ -143,7 +143,23 @@ export const DashboardPage: React.FC = () => {
   const [previewDestination, setPreviewDestination] = useState<Destination | null>(null);
   const [isAddToFileModalOpen, setIsAddToFileModalOpen] = useState(false);
 
-  // Handle previewDestination passed from SearchPage autocomplete selection
+  useEffect(() => {
+    const busy =
+      isSaving ||
+      isEditTripModalOpen ||
+      isCreateTripModalOpen ||
+      isAddToFileModalOpen ||
+      isDeletingTrip;
+    setUnsavedOperation('dashboard', busy);
+    return () => setUnsavedOperation('dashboard', false);
+  }, [
+    isSaving,
+    isEditTripModalOpen,
+    isCreateTripModalOpen,
+    isAddToFileModalOpen,
+    isDeletingTrip,
+    setUnsavedOperation,
+  ]);
   useEffect(() => {
     const state = location.state as { previewDestination?: Destination } | null;
     if (state?.previewDestination) {
@@ -269,6 +285,7 @@ export const DashboardPage: React.FC = () => {
     const [remoteTrips] = await Promise.all([
       fetchUserTrips(userId, user?.token),
       refreshUserProfile(),
+      checkForUpdate(true),
     ]);
     if (!Array.isArray(remoteTrips)) {
       throw new Error('Unable to refresh');
@@ -287,7 +304,7 @@ export const DashboardPage: React.FC = () => {
     );
     reconcileActiveTrip(remoteTrips, remotePrefs);
     setAutoSaveStatus('saved');
-  }, [flushPendingSyncQueue, userId, user?.token, refreshUserProfile, reconcileActiveTrip]);
+  }, [flushPendingSyncQueue, userId, user?.token, refreshUserProfile, reconcileActiveTrip, checkForUpdate]);
 
   // Initial load: populate from cache immediately, then fetch cloud updates and flush pending syncs
   useEffect(() => {
@@ -1720,8 +1737,8 @@ export const DashboardPage: React.FC = () => {
         onClose={closeInstallModal}
       />
 
-      {/* New Version Deployment Update Notification */}
-      {hasUpdate && (
+      {/* New Version Deployment Update Notification (shown only when auto-update is deferred due to unsaved edits) */}
+      {hasUpdate && !isUpdating && (
         <aside
           role="status"
           aria-live="polite"
