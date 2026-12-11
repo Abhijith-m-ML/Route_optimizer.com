@@ -29,24 +29,29 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   return (
     <nav 
       data-testid="mobile-bottom-nav"
-      className={`lg:hidden fixed bottom-0 inset-x-0 z-40 pb-safe transition-colors duration-200 ${
+      className={`lg:hidden fixed bottom-0 inset-x-0 w-full z-40 pb-safe overflow-hidden transition-colors duration-200 ${
         isDark 
           ? 'bg-slate-950/95 backdrop-blur-xl border-t border-slate-800/90 text-slate-400' 
           : 'bg-white/95 backdrop-blur-xl border-t border-slate-200/90 text-slate-600 shadow-lg'
       }`}
       aria-label="Mobile Bottom Navigation"
     >
-      <div className="grid grid-cols-5 items-center h-14 max-w-lg mx-auto px-2">
+      <div
+        className="w-full grid grid-cols-5 grid-flow-col items-center h-14 px-2"
+        style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))' }}
+      >
         {/* 1. Map / Explore */}
         <button
           type="button"
           onClick={() => onSelectTab('map')}
-          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center w-full min-w-0 py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'map'
               ? isDark 
                 ? 'text-cyan-400 font-bold' 
                 : 'text-indigo-600 font-bold'
-              : 'hover:text-slate-200 dark:hover:text-slate-100'
+              : isDark
+                ? 'hover:text-slate-100'
+                : 'hover:text-slate-900'
           }`}
           aria-label="Interactive Map"
         >
@@ -56,19 +61,21 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-current" />
             )}
           </div>
-          <span className="text-[10px] mt-1 tracking-tight">Map</span>
+          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Map</span>
         </button>
 
         {/* 2. Search / Explore Destinations */}
         <button
           type="button"
           onClick={() => onSelectTab('search')}
-          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center w-full min-w-0 py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'search'
               ? isDark 
                 ? 'text-cyan-400 font-bold' 
                 : 'text-indigo-600 font-bold'
-              : 'hover:text-slate-200 dark:hover:text-slate-100'
+              : isDark
+                ? 'hover:text-slate-100'
+                : 'hover:text-slate-900'
           }`}
           aria-label="Search"
           data-testid="bottom-nav-search"
@@ -79,7 +86,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-current" />
             )}
           </div>
-          <span className="text-[10px] mt-1 tracking-tight">Search</span>
+          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Search</span>
         </button>
 
         {/* 3. Optimize Action Button (Exact Horizontal Center) */}
@@ -87,7 +94,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           type="button"
           onClick={onOptimizeRoute}
           disabled={stopsCount < 2}
-          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center w-full min-w-0 py-1 transition-all duration-150 active:scale-95 ${
             stopsCount < 2 
               ? 'opacity-40 cursor-not-allowed'
               : isOptimized
@@ -110,7 +117,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
           </div>
-          <span className="text-[10px] mt-0.5 tracking-tight">
+          <span className="text-[10px] mt-0.5 tracking-tight whitespace-nowrap">
             {isOptimized ? 'Optimized' : 'Optimize'}
           </span>
         </button>
@@ -122,12 +129,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             if (onOpenMyTrips) onOpenMyTrips();
             else onSelectTab('trips');
           }}
-          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center w-full min-w-0 py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'trips'
               ? isDark 
                 ? 'text-purple-400 font-bold' 
                 : 'text-indigo-600 font-bold'
-              : 'hover:text-slate-200 dark:hover:text-slate-100'
+              : isDark
+                ? 'hover:text-slate-100'
+                : 'hover:text-slate-900'
           }`}
           aria-label="My Trips"
         >
@@ -141,7 +150,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               </span>
             )}
           </div>
-          <span className="text-[10px] mt-1 tracking-tight">Trips</span>
+          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Trips</span>
         </button>
 
         {/* 5. Profile & Settings */}
@@ -151,12 +160,14 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             if (onOpenProfile) onOpenProfile();
             else onSelectTab('profile');
           }}
-          className={`flex flex-col items-center justify-center py-1 transition-all duration-150 active:scale-95 ${
+          className={`flex flex-col items-center justify-center w-full min-w-0 py-1 transition-all duration-150 active:scale-95 ${
             activeTab === 'profile'
               ? isDark
                 ? 'text-cyan-400 font-bold'
                 : 'text-indigo-600 font-bold'
-              : 'hover:text-slate-200 dark:hover:text-slate-100'
+              : isDark
+                ? 'hover:text-slate-100'
+                : 'hover:text-slate-900'
           }`}
           aria-label="User Profile & Settings"
           data-testid="bottom-nav-profile"
@@ -167,7 +178,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full bg-current" />
             )}
           </div>
-          <span className="text-[10px] mt-1 tracking-tight">Profile</span>
+          <span className="text-[10px] mt-1 tracking-tight whitespace-nowrap">Profile</span>
         </button>
       </div>
     </nav>
