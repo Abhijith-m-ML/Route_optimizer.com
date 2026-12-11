@@ -13,7 +13,8 @@ import {
   Plus,
   Check,
   LocateFixed,
-  AlertCircle
+  AlertCircle,
+  Pencil
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
@@ -119,11 +120,17 @@ export const SearchPage: React.FC = () => {
   const [recentlyAddedIds, setRecentlyAddedIds] = useState<Record<string, boolean>>({});
   const [customNamePrompt, setCustomNamePrompt] = useState<{
     coords: { lat: number; lng: number };
+    detectedName: string;
     address: string;
     shortAddress: string;
+    city?: string;
+    state?: string;
+    country?: string;
+    isFallback: boolean;
     mode: 'collection' | 'modal';
   } | null>(null);
   const [customPlaceNameInput, setCustomPlaceNameInput] = useState('');
+  const [isRetryingLookup, setIsRetryingLookup] = useState(false);
   const userCoordsTimestampRef = useRef<number>(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -170,10 +177,14 @@ export const SearchPage: React.FC = () => {
   }, [userId, user?.token, refreshUserProfile, checkForUpdate]);
 
   useEffect(() => {
-    const busy = Boolean(addingDestId) || isCreateTripOpen || Boolean(addToFileDestination);
+    const busy =
+      Boolean(addingDestId) ||
+      isCreateTripOpen ||
+      Boolean(addToFileDestination) ||
+      Boolean(customNamePrompt);
     setUnsavedOperation('search', busy);
     return () => setUnsavedOperation('search', false);
-  }, [addingDestId, isCreateTripOpen, addToFileDestination, setUnsavedOperation]);
+  }, [addingDestId, isCreateTripOpen, addToFileDestination, customNamePrompt, setUnsavedOperation]);
 
   const pullToRefresh = usePullToRefresh({
     onRefresh: handlePullRefresh,
@@ -534,11 +545,13 @@ export const SearchPage: React.FC = () => {
       customName?: string
     ): Destination => {
       const coordLabel = `GPS (${coords.lat.toFixed(4)}°, ${coords.lng.toFixed(4)}°)`;
-      const resolvedName =
-        customName?.trim() ||
-        (rev && !rev.isFallback && rev.name && rev.name !== 'Selected Location'
+      const detectedName =
+        rev && !rev.isFallback && rev.name && rev.name !== 'Selected Location'
           ? rev.name
-          : rev?.city || coordLabel);
+          : rev?.city || coordLabel;
+      const trimmedCustom = customName?.trim() || '';
+      const finalName = trimmedCustom || detectedName;
+      const isEdited = Boolean(trimmedCustom && trimmedCustom !== detectedName);
       const address = rev?.address || `${coords.lat.toFixed(5)}°, ${coords.lng.toFixed(5)}°`;
       const shortAddress =
         rev?.shortAddress ||
@@ -548,10 +561,11 @@ export const SearchPage: React.FC = () => {
       return {
         id: `geo_curr_${coords.lat.toFixed(5)}_${coords.lng.toFixed(5)}`,
         placeId: `curr_${coords.lat.toFixed(5)}_${coords.lng.toFixed(5)}`,
-        name: resolvedName,
-        originalName: resolvedName,
+        name: finalName,
+        originalName: detectedName,
+        customName: isEdited ? trimmedCustom : undefined,
         isCurrentLocation: true,
-        isCustomName: Boolean(customName?.trim()),
+        isCustomName: isEdited,
         address,
         shortAddress,
         city: rev?.city,
@@ -697,22 +711,18 @@ export const SearchPage: React.FC = () => {
 
     const targetMode: 'collection' | 'modal' = selectedCollectionIdRef.current ? 'collection' : 'modal';
 
-    if (isFallback) {
-      setCustomPlaceNameInput('');
-      setCustomNamePrompt({
-        coords: destination.coordinates,
-        address: destination.address,
-        shortAddress: destination.shortAddress || destination.address,
-        mode: targetMode,
-      });
-      return;
-    }
-
-    if (targetMode === 'collection') {
-      await handleDirectAddToCollection(destination, e);
-    } else {
-      setAddToFileDestination(destination);
-    }
+    setCustomPlaceNameInput(isFallback ? '' : destination.name);
+    setCustomNamePrompt({
+      coords: destination.coordinates,
+      detectedName: destination.originalName || destination.name,
+      address: destination.address,
+      shortAddress: destination.shortAddress || destination.address,
+      city: destination.city,
+      state: destination.state,
+      country: destination.country,
+      isFallback,
+      mode: targetMode,
+    });
   };
 
   // Directly add a search suggestion into the currently opened collection (no modal, no redirect)
@@ -1135,7 +1145,7 @@ export const SearchPage: React.FC = () => {
                           }`}
                         >
                           {isLocatingCurrent
-                            ? 'Locating...'
+                            ? 'Detecting location...'
                             : isGrantedWithCoords
                             ? resolvedCurrentLoc?.name ||
                               `GPS (${userCoords!.lat.toFixed(4)}°, ${userCoords!.lng.toFixed(4)}°)`
@@ -1150,7 +1160,7 @@ export const SearchPage: React.FC = () => {
                           }`}
                         >
                           {isLocatingCurrent
-                            ? 'Retrieving your GPS coordinates...'
+                            ? 'Retrieving GPS coordinates & place name...'
                             : isGrantedWithCoords
                             ? resolvedCurrentLoc?.address ||
                               `${userCoords!.lat.toFixed(5)}°, ${userCoords!.lng.toFixed(5)}°`
@@ -1765,7 +1775,7 @@ export const SearchPage: React.FC = () => {
         onWarningToast={(msg) => showToast({ type: 'warning', title: msg })}
       />
 
-      {/* Custom Place Name Fallback Modal (when reverse geocoding fails) */}
+      {/* Save Current Location Dialog (Prefilled with detected place name & editable before saving) */}
       {customNamePrompt && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 modal-overlay-safe"
@@ -1779,14 +1789,79 @@ export const SearchPage: React.FC = () => {
               isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
             }`}
           >
-            <div>
-              <h3 id="custom-location-name-title" className="text-base font-bold">
-                Name this location
-              </h3>
-              <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Could not look up a place name for {customNamePrompt.coords.lat.toFixed(4)}°,{' '}
-                {customNamePrompt.coords.lng.toFixed(4)}°. Enter a custom name or save with coordinates.
-              </p>
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-500 flex items-center justify-center flex-shrink-0">
+                  <LocateFixed className="w-4 h-4" />
+                </div>
+                <h3 id="custom-location-name-title" className="text-base font-bold">
+                  Save Current Location
+                </h3>
+              </div>
+
+              {customNamePrompt.isFallback ? (
+                <div className="space-y-1.5 pt-1">
+                  <p className={`text-xs ${isDark ? 'text-amber-300' : 'text-amber-700'}`}>
+                    Could not look up a place name for {customNamePrompt.coords.lat.toFixed(4)}°,{' '}
+                    {customNamePrompt.coords.lng.toFixed(4)}°. You can retry or enter a custom name.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isRetryingLookup}
+                    onClick={async () => {
+                      setIsRetryingLookup(true);
+                      try {
+                        const rev = await geoapifyReverseGeocode(
+                          customNamePrompt.coords.lat,
+                          customNamePrompt.coords.lng
+                        );
+                        const isStillFallback = !rev || Boolean(rev.isFallback) || rev.name === 'Selected Location';
+                        if (!isStillFallback && rev) {
+                          setCustomNamePrompt((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  detectedName: rev.name,
+                                  address: rev.address,
+                                  shortAddress: rev.shortAddress,
+                                  city: rev.city,
+                                  state: rev.state,
+                                  country: rev.country,
+                                  isFallback: false,
+                                }
+                              : null
+                          );
+                          setCustomPlaceNameInput(rev.name);
+                        } else {
+                          showToast({ type: 'warning', title: 'Still unable to look up address. Enter a custom name.' });
+                        }
+                      } finally {
+                        setIsRetryingLookup(false);
+                      }
+                    }}
+                    data-testid="retry-reverse-geocode-btn"
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-400 hover:text-indigo-300 disabled:opacity-50"
+                  >
+                    {isRetryingLookup ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+                    <span>{isRetryingLookup ? 'Detecting location...' : 'Retry lookup'}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="pt-1 space-y-1">
+                  <p
+                    data-testid="detected-place-name"
+                    className={`text-xs font-semibold ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}
+                  >
+                    Detected: {customNamePrompt.detectedName}
+                  </p>
+                  <p
+                    data-testid="detected-place-address"
+                    className={`text-xs leading-relaxed ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                  >
+                    {customNamePrompt.address}
+                  </p>
+                </div>
+              )}
             </div>
 
             <form
@@ -1795,11 +1870,15 @@ export const SearchPage: React.FC = () => {
                 const dest = buildCurrentLocationDestination(
                   customNamePrompt.coords,
                   {
+                    name: customNamePrompt.detectedName,
                     address: customNamePrompt.address,
                     shortAddress: customNamePrompt.shortAddress,
-                    isFallback: true,
+                    city: customNamePrompt.city,
+                    state: customNamePrompt.state,
+                    country: customNamePrompt.country,
+                    isFallback: customNamePrompt.isFallback,
                   },
-                  customPlaceNameInput.trim() || undefined
+                  customPlaceNameInput.trim() || customNamePrompt.detectedName
                 );
                 const mode = customNamePrompt.mode;
                 setCustomNamePrompt(null);
@@ -1811,19 +1890,44 @@ export const SearchPage: React.FC = () => {
               }}
               className="space-y-3"
             >
-              <input
-                type="text"
-                value={customPlaceNameInput}
-                onChange={(e) => setCustomPlaceNameInput(e.target.value)}
-                placeholder={`GPS (${customNamePrompt.coords.lat.toFixed(4)}°, ${customNamePrompt.coords.lng.toFixed(4)}°)`}
-                className={`w-full px-3.5 py-2.5 rounded-xl text-base border focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
-                  isDark
-                    ? 'bg-slate-950 border-slate-800 text-white placeholder-slate-500'
-                    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
-                }`}
-                autoFocus
-              />
-              <div className="flex items-center justify-end gap-2">
+              <div className="space-y-1">
+                <label
+                  htmlFor="save-current-location-input"
+                  className={`text-[11px] font-semibold flex items-center gap-1.5 ${
+                    isDark ? 'text-slate-300' : 'text-slate-600'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3 text-indigo-400" />
+                  <span>Location Name</span>
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    id="save-current-location-input"
+                    data-testid="save-current-location-input"
+                    type="text"
+                    value={customPlaceNameInput}
+                    onChange={(e) => setCustomPlaceNameInput(e.target.value)}
+                    placeholder={
+                      customNamePrompt.isFallback
+                        ? `GPS (${customNamePrompt.coords.lat.toFixed(4)}°, ${customNamePrompt.coords.lng.toFixed(4)}°)`
+                        : customNamePrompt.detectedName
+                    }
+                    className={`w-full pl-3.5 pr-9 py-2.5 rounded-xl text-base border focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                      isDark
+                        ? 'bg-slate-950 border-slate-800 text-white placeholder-slate-500'
+                        : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                    }`}
+                    autoFocus
+                  />
+                  <Pencil
+                    className={`w-3.5 h-3.5 absolute right-3 pointer-events-none ${
+                      isDark ? 'text-slate-500' : 'text-slate-400'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setCustomNamePrompt(null)}
@@ -1835,9 +1939,10 @@ export const SearchPage: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  data-testid="save-current-location-submit"
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition active:scale-95"
                 >
-                  {customPlaceNameInput.trim() ? 'Continue' : 'Save GPS Location'}
+                  Save Location
                 </button>
               </div>
             </form>

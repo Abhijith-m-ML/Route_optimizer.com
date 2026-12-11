@@ -452,8 +452,58 @@ export async function geoapifyAutocomplete(
 }
 
 /**
- * Reverse Geocoding via Geoapify API
+ * Reverse Geocoding via Geoapify API (supports local Vite proxy, production Render backend, and direct Geoapify fallback)
  */
+async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    // Guard against SPA HTML rewrites (e.g. Vercel /* -> index.html returning 200 text/html)
+    if (!contentType.includes('application/json')) return null;
+    const data = await res.json();
+    if (data && Array.isArray(data.features)) {
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function getReverseProxyUrls(lat: number, lng: number, apiKey: string): string[] {
+  const qs = `lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}`;
+  const urls: string[] = [];
+
+  if (typeof window !== 'undefined') {
+    const isLocalhost =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isLocalhost) {
+      urls.push(`/api/places/reverse?${qs}`);
+      urls.push(`http://localhost:5000/api/places/reverse?${qs}`);
+    } else {
+      const envBackend =
+        typeof import.meta !== 'undefined' && import.meta.env?.VITE_BACKEND_URL
+          ? import.meta.env.VITE_BACKEND_URL.trim().replace(/\/+$/, '')
+          : '';
+      const prodBackend =
+        envBackend &&
+        !envBackend.includes('localhost') &&
+        !envBackend.includes('127.0.0.1')
+          ? envBackend
+          : 'https://vazhikatti-06we.onrender.com';
+      urls.push(`${prodBackend}/api/places/reverse?${qs}`);
+    }
+  }
+
+  urls.push(`https://api.geoapify.com/v1/geocode/reverse?${qs}&apiKey=${encodeURIComponent(apiKey)}`);
+  return urls;
+}
+
 export async function geoapifyReverseGeocode(
   lat: number,
   lng: number
@@ -473,26 +523,23 @@ export async function geoapifyReverseGeocode(
   }
 
   const apiKey = getGeoapifyApiKey();
+  const candidateUrls = getReverseProxyUrls(lat, lng, apiKey);
+
+  // Try candidate endpoints with a limited retry on transient network/server failure
+  let data: any = null;
+  for (let attempt = 0; attempt < 2 && !data; attempt++) {
+    for (const url of candidateUrls) {
+      data = await fetchJsonWithTimeout(url, 8000);
+      if (data?.features?.length > 0) break;
+      data = null;
+    }
+    if (!data && attempt === 0) {
+      await new Promise((r) => setTimeout(r, 450));
+    }
+  }
+
   try {
-    let res: Response | null = null;
-    try {
-      res = await fetch(`/api/places/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}`);
-      if (!res.ok) res = null;
-    } catch {
-      res = null;
-    }
-
-    if (!res) {
-      const url = `https://api.geoapify.com/v1/geocode/reverse?lat=${lat}&lon=${lng}&apiKey=${apiKey}`;
-      res = await fetch(url);
-    }
-
-    if (!res.ok) {
-      throw new Error(`Reverse geocoding status: ${res.status}`);
-    }
-
-    const data = await res.json();
-    const first = data.features?.[0]?.properties;
+    const first = data?.features?.[0]?.properties;
 
     if (first) {
       const localityPart = (
@@ -503,6 +550,8 @@ export async function geoapifyReverseGeocode(
         first.town ||
         first.city_district ||
         first.district ||
+        first.county ||
+        first.state_district ||
         first.name ||
         first.address_line1 ||
         ''
@@ -516,7 +565,7 @@ export async function geoapifyReverseGeocode(
         ''
       ).trim();
 
-      let resolvedName = localityPart || cityPart || first.state || first.country || 'Pinned Location';
+      let resolvedName = localityPart || cityPart || first.state || first.country || '';
       if (
         localityPart &&
         cityPart &&
@@ -526,31 +575,33 @@ export async function geoapifyReverseGeocode(
         resolvedName = `${localityPart}, ${cityPart}`;
       }
 
-      const address = first.formatted || [resolvedName, first.state, first.country].filter(Boolean).join(', ');
-      const regionSummary = [first.state, first.country].filter(Boolean).join(', ');
-      const shortAddress =
-        regionSummary ||
-        (first.address_line1 && first.city ? `${first.address_line1}, ${first.city}` : formatShortAddress(address));
+      if (resolvedName) {
+        const address = first.formatted || [resolvedName, first.state, first.country].filter(Boolean).join(', ');
+        const regionSummary = [first.state, first.country].filter(Boolean).join(', ');
+        const shortAddress =
+          regionSummary ||
+          (first.address_line1 && first.city ? `${first.address_line1}, ${first.city}` : formatShortAddress(address));
 
-      const result = {
-        name: resolvedName,
-        locality: localityPart || cityPart || resolvedName,
-        address,
-        shortAddress,
-        city: cityPart || undefined,
-        state: first.state,
-        country: first.country,
-        isFallback: false,
-      };
+        const result = {
+          name: resolvedName,
+          locality: localityPart || cityPart || resolvedName,
+          address,
+          shortAddress,
+          city: cityPart || undefined,
+          state: first.state,
+          country: first.country,
+          isFallback: false,
+        };
 
-      reverseCache.set(cacheKey, result);
-      return result;
+        reverseCache.set(cacheKey, result);
+        return result;
+      }
     }
   } catch (err) {
     console.warn('[Geoapify] Reverse geocode lookup failed:', err);
   }
 
-  // Fallback
+  // Fallback when all lookups fail
   return {
     name: 'Selected Location',
     address: `${lat.toFixed(4)}°, ${lng.toFixed(4)}°`,
