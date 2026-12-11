@@ -25,7 +25,9 @@ import {
   Navigation,
   X,
   Trash2,
-  Flag
+  Flag,
+  Pencil,
+  Loader2
 } from 'lucide-react';
 import { 
   getGeoapifyMapStyleUrl, 
@@ -55,6 +57,7 @@ export interface InteractiveMapProps {
   onSelectStop?: (id: string) => void;
   onRemoveStop?: (id: string) => void;
   onSetAsStart?: (id: string, sourceTripId?: string) => void;
+  onRenameStop?: (id: string, newName: string, sourceTripId?: string) => Promise<void> | void;
 }
 
 /**
@@ -152,6 +155,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   onSelectStop,
   onRemoveStop,
   onSetAsStart,
+  onRenameStop,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<maplibregl.Map | null>(null);
@@ -168,7 +172,59 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
   const currentThemeRef = useRef<MapThemeType>(currentTheme);
   const [showThemeMenu, setShowThemeMenu] = useState<boolean>(false);
   const [mobileSelectedStop, setMobileSelectedStop] = useState<{ stop: SelectedStop; index: number } | null>(null);
+  const [editingStop, setEditingStop] = useState<SelectedStop | null>(null);
+  const [editNameInput, setEditNameInput] = useState<string>('');
+  const [editNameError, setEditNameError] = useState<string | null>(null);
+  const [isSavingName, setIsSavingName] = useState<boolean>(false);
+  const activePopupTitleElRef = useRef<HTMLHeadingElement | null>(null);
   const userClickedStopIdRef = useRef<string | null>(null);
+
+  const openEditDialog = useCallback((stop: SelectedStop) => {
+    setEditingStop(stop);
+    setEditNameInput(stop.name);
+    setEditNameError(null);
+  }, []);
+
+  const handleSaveEditedName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStop || isSavingName) return;
+
+    const trimmed = editNameInput.trim();
+    if (!trimmed) {
+      setEditNameError('Please enter a valid location name.');
+      return;
+    }
+
+    setEditNameError(null);
+    setIsSavingName(true);
+    try {
+      await onRenameStop?.(editingStop.id, trimmed, editingStop.sourceTripId);
+      // Keep open desktop MapLibre popup title synchronized immediately
+      if (activePopupTitleElRef.current) {
+        activePopupTitleElRef.current.textContent = trimmed;
+      }
+      // Keep open mobile popup card synchronized immediately
+      setMobileSelectedStop((prev) =>
+        prev && prev.stop.id === editingStop.id
+          ? {
+              ...prev,
+              stop: {
+                ...prev.stop,
+                name: trimmed,
+                customName: trimmed,
+                isCustomName: true,
+                originalName: prev.stop.originalName || prev.stop.name,
+              },
+            }
+          : prev
+      );
+      setEditingStop(null);
+    } catch (err: any) {
+      setEditNameError(err?.message || 'Failed to save location name. Please try again.');
+    } finally {
+      setIsSavingName(false);
+    }
+  };
   const isMarkerClickedRef = useRef<boolean>(false);
   const currentRouteGeoJsonRef = useRef<any>(null);
   const failsafeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -249,16 +305,51 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
       headerRow.appendChild(badgesContainer);
       content.appendChild(headerRow);
 
-      // Destination Name and Address
+      // Destination Name (with Edit Pencil Icon) and Address
       const infoBody = document.createElement('div');
-      infoBody.innerHTML = `
-        <h4 style="margin:0 0 3px 0; font-size:13px; font-weight:700; color:#0f172a; line-height:1.3;">
-          ${stop.name}
-        </h4>
-        <p style="margin:0 0 8px 0; font-size:11px; color:#475569; line-height:1.4;">
-          ${stop.shortAddress || stop.address}
-        </p>
-      `;
+      const titleRow = document.createElement('div');
+      titleRow.style.cssText =
+        'display:flex; align-items:flex-start; justify-content:space-between; gap:6px; margin:0 0 3px 0;';
+
+      const titleEl = document.createElement('h4');
+      titleEl.style.cssText =
+        'margin:0; font-size:13px; font-weight:700; color:#0f172a; line-height:1.3; word-break:break-word; flex:1; min-width:0;';
+      titleEl.textContent = stop.name;
+      titleEl.setAttribute('data-testid', 'desktop-popup-stop-name');
+      activePopupTitleElRef.current = titleEl;
+      titleRow.appendChild(titleEl);
+
+      if (onRenameStop) {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.setAttribute('data-testid', 'popup-edit-name-btn');
+        editBtn.setAttribute('aria-label', 'Edit location name');
+        editBtn.title = 'Edit location name';
+        editBtn.style.cssText =
+          'display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px; border:none; background:transparent; color:#64748b; cursor:pointer; flex-shrink:0; transition:background-color 0.15s ease, color 0.15s ease;';
+        editBtn.innerHTML =
+          '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>';
+        editBtn.onmouseover = () => {
+          editBtn.style.backgroundColor = '#f1f5f9';
+          editBtn.style.color = '#4f46e5';
+        };
+        editBtn.onmouseout = () => {
+          editBtn.style.backgroundColor = 'transparent';
+          editBtn.style.color = '#64748b';
+        };
+        editBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          openEditDialog(stop);
+        };
+        titleRow.appendChild(editBtn);
+      }
+
+      const addrEl = document.createElement('p');
+      addrEl.style.cssText = 'margin:0 0 8px 0; font-size:11px; color:#475569; line-height:1.4;';
+      addrEl.textContent = stop.shortAddress || stop.address || '';
+
+      infoBody.appendChild(titleRow);
+      infoBody.appendChild(addrEl);
       content.appendChild(infoBody);
 
       // Footer row containing action buttons (left) and Google Maps Pin logo (bottom-right)
@@ -1341,8 +1432,8 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                   : 'bg-white/95 backdrop-blur-xl border border-slate-200/90 text-slate-900 shadow-slate-900/20'
               }`}
             >
-              {/* Header row: Badge, Name, Close Button */}
-              <div className="flex items-start justify-between gap-2.5">
+              {/* Header row: Badge, Name, Edit Pencil, Close Button */}
+              <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <span className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full text-white flex-shrink-0 shadow-sm ${
                     mobileSelectedStop.index === 0
@@ -1357,23 +1448,41 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                       ? `Stop ${mobileSelectedStop.index + 1} (End)`
                       : `Stop ${mobileSelectedStop.index + 1}`}
                   </span>
-                  <h4 className="font-bold text-sm truncate leading-snug">
+                  <h4
+                    data-testid="mobile-popup-stop-name"
+                    className="font-bold text-sm truncate leading-snug min-w-0"
+                  >
                     {mobileSelectedStop.stop.name}
                   </h4>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileSelectedStop(null);
-                    userClickedStopIdRef.current = null;
-                  }}
-                  className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition flex-shrink-0"
-                  aria-label="Close action panel"
-                  title="Close"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {onRenameStop && (
+                    <button
+                      type="button"
+                      onClick={() => openEditDialog(mobileSelectedStop.stop)}
+                      data-testid="popup-edit-name-btn"
+                      className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-indigo-500 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition flex-shrink-0"
+                      aria-label="Edit location name"
+                      title="Edit location name"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileSelectedStop(null);
+                      userClickedStopIdRef.current = null;
+                    }}
+                    className="w-8 h-8 flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 active:bg-slate-200 dark:active:bg-slate-700 transition flex-shrink-0"
+                    aria-label="Close action panel"
+                    title="Close"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
 
               {/* Subtitle / Location Row */}
@@ -1470,6 +1579,104 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
                     className="w-5 h-5 object-contain flex-shrink-0"
                   />
                 </a>
+              </div>
+            </div>
+          )}
+
+          {/* Compact Edit Location Name Dialog */}
+          {editingStop && (
+            <div
+              className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 modal-overlay-safe"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-location-name-title"
+              data-testid="edit-location-name-modal"
+              onClick={() => {
+                if (!isSavingName) setEditingStop(null);
+              }}
+            >
+              <div
+                className={`w-full max-w-sm rounded-3xl border p-5 shadow-2xl space-y-3.5 ${
+                  isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+                }`}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-full bg-indigo-500/15 text-indigo-500 flex items-center justify-center flex-shrink-0">
+                      <Pencil className="w-3.5 h-3.5" />
+                    </div>
+                    <h3 id="edit-location-name-title" className="text-base font-bold">
+                      Edit Location Name
+                    </h3>
+                  </div>
+                  <p
+                    data-testid="edit-location-original-name"
+                    className={`text-xs truncate ${isDark ? 'text-slate-400' : 'text-slate-500'}`}
+                  >
+                    Original: {editingStop.originalName || editingStop.name}
+                  </p>
+                </div>
+
+                <form onSubmit={handleSaveEditedName} className="space-y-3">
+                  <div>
+                    <input
+                      type="text"
+                      value={editNameInput}
+                      onChange={(e) => {
+                        setEditNameInput(e.target.value);
+                        if (editNameError) setEditNameError(null);
+                      }}
+                      placeholder="Enter custom location name"
+                      aria-label="Location name"
+                      data-testid="edit-location-name-input"
+                      disabled={isSavingName}
+                      className={`w-full px-3.5 py-2.5 rounded-xl text-base border focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                        isDark
+                          ? 'bg-slate-950 border-slate-800 text-white placeholder-slate-500'
+                          : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                      }`}
+                      autoFocus
+                    />
+                    {editNameError && (
+                      <p
+                        data-testid="edit-location-name-error"
+                        className="text-xs font-medium text-rose-500 mt-1.5"
+                      >
+                        {editNameError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isSavingName}
+                      onClick={() => setEditingStop(null)}
+                      data-testid="edit-location-name-cancel"
+                      className={`px-3.5 py-2 rounded-xl text-xs font-bold transition disabled:opacity-50 ${
+                        isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingName}
+                      data-testid="edit-location-name-save"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition active:scale-95 disabled:opacity-60"
+                    >
+                      {isSavingName ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Saving...</span>
+                        </>
+                      ) : (
+                        <span>Save Changes</span>
+                      )}
+                    </button>
+                  </div>
+                </form>
               </div>
             </div>
           )}

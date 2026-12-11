@@ -990,12 +990,19 @@ export const DashboardPage: React.FC = () => {
     });
   };
 
-  const handleRenameStop = (id: string, newName: string) => {
+  const handleRenameStop = async (id: string, newName: string, sourceTripId?: string): Promise<void> => {
     const trimmed = newName.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      throw new Error('Location name cannot be empty.');
+    }
 
-    const ownerTrip = activeTrip || trips.find((t) => t.stops?.some((s) => s.id === id));
-    if (!ownerTrip) return;
+    const ownerTrip =
+      (sourceTripId ? trips.find((t) => t.id === sourceTripId) : null) ||
+      activeTrip ||
+      trips.find((t) => t.stops?.some((s) => s.id === id));
+    if (!ownerTrip) {
+      throw new Error('Could not find the trip collection for this destination.');
+    }
 
     const updatedStops = ownerTrip.stops.map((s) => {
       if (s.id === id) {
@@ -1010,16 +1017,34 @@ export const DashboardPage: React.FC = () => {
       return s;
     });
 
-    const updated = calculateRouteMetrics(updatedStops, ownerTrip.travelMode);
-    persistTripUpdates({
+    const updatedTripData: TripCollection = {
       ...ownerTrip,
-      stops: updated.enrichedStops,
+      stops: updatedStops,
       updatedAt: new Date().toISOString(),
+    };
+
+    const confirmedTrip = await updateUserTrip(
+      ownerTrip.id,
+      {
+        name: updatedTripData.name,
+        description: updatedTripData.description,
+        stops: updatedTripData.stops,
+        travelMode: updatedTripData.travelMode,
+        isOptimized: updatedTripData.isOptimized,
+      },
+      userId,
+      user?.token
+    );
+
+    setTrips((prev) => {
+      const next = prev.map((t) => (t.id === ownerTrip.id ? confirmedTrip : t));
+      saveLocalTrips(next, userId);
+      return next;
     });
 
     showToast({
       type: 'success',
-      title: 'Place Renamed',
+      title: 'Location Renamed',
       description: `Renamed to "${trimmed}".`,
     });
   };
@@ -1504,6 +1529,7 @@ export const DashboardPage: React.FC = () => {
             onSelectStop={(id) => setActiveStopId(id)}
             onRemoveStop={handleRemoveStop}
             onSetAsStart={handleSetAsStartById}
+            onRenameStop={handleRenameStop}
           />
 
           {/* Selected Search Suggestion Preview Card (Shows location on map before adding to a trip) */}
