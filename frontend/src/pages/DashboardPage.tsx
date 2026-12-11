@@ -98,7 +98,17 @@ export const DashboardPage: React.FC = () => {
     return loadLocalAllTripsPreferences(userId);
   });
 
-  const [activeTripId, setActiveTripId] = useState<string | 'ALL'>('ALL');
+  const [activeTripId, setActiveTripId] = useState<string | 'ALL'>(() => {
+    return loadLocalAllTripsPreferences(userId).activeTripId || 'ALL';
+  });
+  const activeTripIdRef = useRef<string | 'ALL'>(activeTripId);
+  const allTripsPrefsRef = useRef<AllTripsPreferences>(allTripsPrefs);
+  useEffect(() => {
+    activeTripIdRef.current = activeTripId;
+  }, [activeTripId]);
+  useEffect(() => {
+    allTripsPrefsRef.current = allTripsPrefs;
+  }, [allTripsPrefs]);
 
   // Keep initial active stop null so no popups open passively on initial page load
   const [activeStopId, setActiveStopId] = useState<string | null>(null);
@@ -148,6 +158,42 @@ export const DashboardPage: React.FC = () => {
     setToast({ ...toastMsg, id });
   };
 
+  // Reconcile restored activeTripId once trips have loaded from local cache or backend
+  const reconcileActiveTrip = useCallback(
+    (loadedTrips: TripCollection[], loadedPrefs: AllTripsPreferences) => {
+      const preferredId = loadedPrefs.activeTripId || activeTripIdRef.current || 'ALL';
+      if (preferredId === 'ALL') {
+        if (activeTripIdRef.current !== 'ALL') {
+          setActiveTripId('ALL');
+          activeTripIdRef.current = 'ALL';
+        }
+        return;
+      }
+
+      const stillExists = loadedTrips.some((t) => t.id === preferredId);
+      if (stillExists) {
+        if (activeTripIdRef.current !== preferredId) {
+          setActiveTripId(preferredId);
+          activeTripIdRef.current = preferredId;
+        }
+      } else {
+        // Previously selected trip was deleted or user no longer has access -> fall back to All Trips
+        setActiveTripId('ALL');
+        activeTripIdRef.current = 'ALL';
+        const fallbackPrefs: AllTripsPreferences = {
+          ...loadedPrefs,
+          activeTripId: 'ALL',
+          updatedAt: new Date().toISOString(),
+        };
+        allTripsPrefsRef.current = fallbackPrefs;
+        setAllTripsPrefs(fallbackPrefs);
+        saveLocalAllTripsPreferences(fallbackPrefs, userId);
+        saveAllTripsPreferences(fallbackPrefs, userId, user?.token).catch(() => {});
+      }
+    },
+    [userId, user?.token]
+  );
+
   // Synchronize remote trips from PostgreSQL backend for cross-device updates (Laptop <-> Phone)
   const syncRemoteTrips = useCallback(async () => {
     if (isSavingRef.current) return;
@@ -167,12 +213,13 @@ export const DashboardPage: React.FC = () => {
         setAllTripsPrefs((prev) =>
           JSON.stringify(remotePrefs) !== JSON.stringify(prev) ? remotePrefs : prev
         );
+        reconcileActiveTrip(remoteTrips, remotePrefs);
         setAutoSaveStatus('saved');
       }
     } catch {
-      // Offline / network failure handled gracefully
+      // Offline / network failure handled gracefully — keep current activeTripId
     }
-  }, [userId, user?.token]);
+  }, [userId, user?.token, reconcileActiveTrip]);
 
   // Flush any pending trip updates queued while offline
   const flushPendingSyncQueue = useCallback(async () => {
@@ -238,15 +285,20 @@ export const DashboardPage: React.FC = () => {
     setAllTripsPrefs((prev) =>
       JSON.stringify(remotePrefs) !== JSON.stringify(prev) ? remotePrefs : prev
     );
+    reconcileActiveTrip(remoteTrips, remotePrefs);
     setAutoSaveStatus('saved');
-  }, [flushPendingSyncQueue, userId, user?.token, refreshUserProfile]);
+  }, [flushPendingSyncQueue, userId, user?.token, refreshUserProfile, reconcileActiveTrip]);
 
   // Initial load: populate from cache immediately, then fetch cloud updates and flush pending syncs
   useEffect(() => {
     const local = loadLocalTrips(userId);
+    const localPrefs = loadLocalAllTripsPreferences(userId);
+    const restoredId = localPrefs.activeTripId || 'ALL';
     setTrips(local);
-    setAllTripsPrefs(loadLocalAllTripsPreferences(userId));
-    setActiveTripId('ALL');
+    setAllTripsPrefs(localPrefs);
+    allTripsPrefsRef.current = localPrefs;
+    setActiveTripId(restoredId);
+    activeTripIdRef.current = restoredId;
     setActiveStopId(null);
 
     syncRemoteTrips();
@@ -427,13 +479,15 @@ export const DashboardPage: React.FC = () => {
   // Existing trip names for case-insensitive duplicate validation
   const existingTripNames = useMemo(() => trips.map((t) => t.name), [trips]);
 
-  // Persist All Trips preferences (global starting point & combined route order) locally and to backend
+  // Persist All Trips preferences (activeTripId, global starting point & combined route order) locally and to backend
   const persistAllTripsPrefs = useCallback(
     (nextPrefs: AllTripsPreferences) => {
       const stamped: AllTripsPreferences = {
         ...nextPrefs,
+        activeTripId: nextPrefs.activeTripId ?? activeTripIdRef.current,
         updatedAt: nextPrefs.updatedAt || new Date().toISOString(),
       };
+      allTripsPrefsRef.current = stamped;
       setAllTripsPrefs(stamped);
       saveLocalAllTripsPreferences(stamped, userId);
 
@@ -458,6 +512,20 @@ export const DashboardPage: React.FC = () => {
         });
     },
     [userId, user?.token]
+  );
+
+  // Select and persist active trip ID across reloads, page navigation, logouts, and devices
+  const selectActiveTrip = useCallback(
+    (nextTripId: string | 'ALL') => {
+      setActiveTripId(nextTripId);
+      activeTripIdRef.current = nextTripId;
+      persistAllTripsPrefs({
+        ...allTripsPrefsRef.current,
+        activeTripId: nextTripId,
+        updatedAt: new Date().toISOString(),
+      });
+    },
+    [persistAllTripsPrefs]
   );
 
   // Safely reset global starting point if the referenced trip or stop was deleted
@@ -1207,7 +1275,7 @@ export const DashboardPage: React.FC = () => {
   const handleCreateNewTrip = async (data: { name: string; description?: string }) => {
     const created = await createUserTrip(data, userId, user?.token);
     setTrips((prev) => [created, ...prev]);
-    setActiveTripId(created.id);
+    selectActiveTrip(created.id);
     trackTripCreated({ destinationCount: created.stops?.length || 0 });
     showToast({
       type: 'success',
@@ -1258,7 +1326,7 @@ export const DashboardPage: React.FC = () => {
         });
       }
       if (activeTripId === deletingTrip.id) {
-        setActiveTripId(remaining[0]?.id || 'ALL');
+        selectActiveTrip('ALL');
       }
       setIsDeleteTripModalOpen(false);
       setDeletingTrip(null);
@@ -1301,7 +1369,7 @@ export const DashboardPage: React.FC = () => {
       );
 
       setTrips((prev) => [created, ...prev]);
-      setActiveTripId(created.id);
+      selectActiveTrip(created.id);
       if (importedStops[0]) {
         setActiveStopId(importedStops[0].id);
       }
@@ -1339,7 +1407,7 @@ export const DashboardPage: React.FC = () => {
           onOpenOnboarding={() => setIsOnboardingOpen(true)}
           trips={trips}
           activeTripId={activeTripId}
-          onSelectTrip={setActiveTripId}
+          onSelectTrip={selectActiveTrip}
           onCreateNewTrip={() => setIsCreateTripModalOpen(true)}
           onOpenMyTrips={() => setIsMyTripsModalOpen(true)}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
@@ -1388,7 +1456,7 @@ export const DashboardPage: React.FC = () => {
             onOpenShare={() => setIsShareModalOpen(true)}
             trips={trips}
             activeTripId={activeTripId}
-            onSelectTrip={setActiveTripId}
+            onSelectTrip={selectActiveTrip}
             onCreateNewTrip={() => setIsCreateTripModalOpen(true)}
             onOpenMyTrips={() => setIsMyTripsModalOpen(true)}
             onPullRefresh={handlePullRefresh}
@@ -1476,7 +1544,7 @@ export const DashboardPage: React.FC = () => {
             onOptimizeRoute={handleOptimizeRoute}
             trips={trips}
             activeTripId={activeTripId}
-            onSelectTrip={(id) => setActiveTripId(id)}
+            onSelectTrip={(id) => selectActiveTrip(id)}
             onCreateNewTrip={() => setIsCreateTripModalOpen(true)}
             onOpenMyTrips={() => setIsMyTripsModalOpen(true)}
             onOpenShare={() => setIsShareModalOpen(true)}
@@ -1529,7 +1597,7 @@ export const DashboardPage: React.FC = () => {
         onClose={() => setIsMyTripsModalOpen(false)}
         trips={trips}
         activeTripId={activeTripId}
-        onSelectTrip={(id) => setActiveTripId(id)}
+        onSelectTrip={(id) => selectActiveTrip(id)}
         onCreateNewTrip={() => {
           setIsMyTripsModalOpen(false);
           setIsCreateTripModalOpen(true);
@@ -1539,7 +1607,7 @@ export const DashboardPage: React.FC = () => {
           handleOpenEditTrip(trip);
         }}
         onShareTrip={(trip) => {
-          setActiveTripId(trip.id);
+          selectActiveTrip(trip.id);
           setIsMyTripsModalOpen(false);
           setIsShareModalOpen(true);
         }}

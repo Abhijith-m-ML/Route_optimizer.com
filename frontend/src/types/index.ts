@@ -99,6 +99,7 @@ export interface GlobalStartPoint {
 }
 
 export interface AllTripsPreferences {
+  activeTripId?: string | 'ALL';
   globalStart: GlobalStartPoint | null;
   allTripsOrder?: GlobalStartPoint[];
   allTripsOptimized?: boolean;

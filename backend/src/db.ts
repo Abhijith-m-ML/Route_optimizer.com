@@ -561,6 +561,7 @@ export async function loadUserPreferencesFromDb(): Promise<Map<string, UserPrefe
       const data = row.preferences || {};
       prefs.set(row.user_id, {
         userId: row.user_id,
+        activeTripId: typeof data.activeTripId === 'string' && data.activeTripId.trim() ? data.activeTripId.trim() : 'ALL',
         globalStart: data.globalStart || null,
         allTripsOrder: Array.isArray(data.allTripsOrder) ? data.allTripsOrder : undefined,
         allTripsOptimized: Boolean(data.allTripsOptimized),

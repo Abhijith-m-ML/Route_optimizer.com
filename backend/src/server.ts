@@ -134,6 +134,7 @@ export interface GlobalStartPoint {
 
 export interface UserPreferencesRecord {
   userId: string;
+  activeTripId?: string | 'ALL';
   globalStart: GlobalStartPoint | null;
   allTripsOrder?: GlobalStartPoint[];
   allTripsOptimized?: boolean;
@@ -1985,6 +1986,7 @@ app.get('/api/user-trips/preferences', (req: Request, res: Response) => {
       success: true,
       preferences: prefs || {
         userId: rawUserId,
+        activeTripId: 'ALL',
         globalStart: null,
         allTripsOptimized: false,
         updatedAt: new Date().toISOString(),
@@ -1995,12 +1997,18 @@ app.get('/api/user-trips/preferences', (req: Request, res: Response) => {
   }
 });
 
-// PUT /api/user-trips/preferences - Save All Trips global start & combined route preferences
+// PUT /api/user-trips/preferences - Save All Trips global start, active trip & combined route preferences
 app.put('/api/user-trips/preferences', (req: Request, res: Response) => {
   try {
     const user = resolveRequestUser(req);
     const userId = user?.uid || req.body?.userId || 'default';
-    const { globalStart, allTripsOrder, allTripsOptimized } = req.body || {};
+    const { activeTripId, globalStart, allTripsOrder, allTripsOptimized } = req.body || {};
+    const existingPrefs = userPreferencesMap.get(userId);
+
+    const normalizedActiveTripId: string | 'ALL' =
+      typeof activeTripId === 'string' && activeTripId.trim()
+        ? activeTripId.trim()
+        : existingPrefs?.activeTripId || 'ALL';
 
     const normalizedGlobalStart: GlobalStartPoint | null =
       globalStart && typeof globalStart.tripId === 'string' && typeof globalStart.stopId === 'string'
@@ -2015,6 +2023,7 @@ app.put('/api/user-trips/preferences', (req: Request, res: Response) => {
 
     const record: UserPreferencesRecord = {
       userId,
+      activeTripId: normalizedActiveTripId,
       globalStart: normalizedGlobalStart,
       allTripsOrder: normalizedOrder,
       allTripsOptimized: Boolean(allTripsOptimized),

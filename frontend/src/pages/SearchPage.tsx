@@ -27,7 +27,16 @@ import {
 import type { SearchHistoryItem } from '../services/searchHistoryService';
 import { geoapifyAutocomplete, geoapifyReverseGeocode } from '../services/geoapifyService';
 import { trackPlaceSearch } from '../services/analyticsService';
-import { loadLocalTrips, fetchUserTrips, saveLocalTrips, createUserTrip, updateUserTrip } from '../services/tripService';
+import {
+  loadLocalTrips,
+  fetchUserTrips,
+  saveLocalTrips,
+  createUserTrip,
+  updateUserTrip,
+  loadLocalAllTripsPreferences,
+  saveLocalAllTripsPreferences,
+  saveAllTripsPreferences,
+} from '../services/tripService';
 import { hasDuplicateStop, findDuplicateStop, deduplicateStops } from '../utils/placeMatching';
 import { calculateRouteMetrics } from '../utils/routeOptimizer';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
@@ -1655,8 +1664,16 @@ export const SearchPage: React.FC = () => {
         isOpen={isMyTripsOpen}
         onClose={() => setIsMyTripsOpen(false)}
         trips={trips}
-        activeTripId="ALL"
-        onSelectTrip={() => {
+        activeTripId={loadLocalAllTripsPreferences(userId).activeTripId || 'ALL'}
+        onSelectTrip={(id) => {
+          const currentPrefs = loadLocalAllTripsPreferences(userId);
+          const nextPrefs = {
+            ...currentPrefs,
+            activeTripId: id,
+            updatedAt: new Date().toISOString(),
+          };
+          saveLocalAllTripsPreferences(nextPrefs, userId);
+          saveAllTripsPreferences(nextPrefs, userId, user?.token).catch(() => {});
           setIsMyTripsOpen(false);
           navigate('/dashboard');
         }}

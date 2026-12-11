@@ -603,7 +603,20 @@ export async function fetchUserTrips(userId?: string | null, token?: string | nu
           // If server returned trips (including empty [] for a brand new user), persist locally and return
           saveLocalTrips(cleanTrips, userId);
           if (json.allTripsPreferences) {
-            saveLocalAllTripsPreferences(json.allTripsPreferences, userId);
+            const localPrefs = loadLocalAllTripsPreferences(userId);
+            const serverUpdated = json.allTripsPreferences.updatedAt
+              ? new Date(json.allTripsPreferences.updatedAt).getTime()
+              : 0;
+            const localUpdated = localPrefs.updatedAt
+              ? new Date(localPrefs.updatedAt).getTime()
+              : 0;
+            const hasPending = Boolean(
+              typeof localStorage !== 'undefined' &&
+                localStorage.getItem(`vazhikatti_pending_prefs_sync_${userId}`)
+            );
+            if (!hasPending && (!localUpdated || serverUpdated >= localUpdated)) {
+              saveLocalAllTripsPreferences(json.allTripsPreferences, userId);
+            }
           }
           return cleanTrips;
         }
@@ -945,6 +958,10 @@ export function loadLocalAllTripsPreferences(userId?: string | null): AllTripsPr
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
+        activeTripId:
+          typeof parsed?.activeTripId === 'string' && parsed.activeTripId.trim()
+            ? parsed.activeTripId.trim()
+            : 'ALL',
         globalStart:
           parsed?.globalStart && typeof parsed.globalStart.tripId === 'string' && typeof parsed.globalStart.stopId === 'string'
             ? { tripId: parsed.globalStart.tripId, stopId: parsed.globalStart.stopId }
@@ -955,7 +972,7 @@ export function loadLocalAllTripsPreferences(userId?: string | null): AllTripsPr
       };
     }
   } catch {}
-  return { globalStart: null, allTripsOptimized: false };
+  return { activeTripId: 'ALL', globalStart: null, allTripsOptimized: false };
 }
 
 /**
