@@ -98,6 +98,7 @@ export const App: React.FC = () => {
         </PWAProvider>
       </AuthProvider>
     </ThemeProvider>
+    <Analytics />
   </BrowserRouter>
   );
 };
