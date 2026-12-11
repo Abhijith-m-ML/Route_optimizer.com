@@ -7,7 +7,6 @@ import {
   MapPin, 
   Compass, 
   ArrowLeft, 
-  ArrowUpRight,
   Loader2, 
   Globe2,
   Folder,
@@ -35,6 +34,7 @@ import { calculateRouteMetrics } from '../utils/routeOptimizer';
 import { MobileBottomNav } from '../components/Navigation/MobileBottomNav';
 import { MyTripsModal } from '../components/Trips/MyTripsModal';
 import { CreateEditTripModal } from '../components/Trips/CreateEditTripModal';
+import { AddToFileModal } from '../components/Trips/AddToFileModal';
 import { SettingsModal } from '../components/Navigation/SettingsModal';
 import { PullToRefreshIndicator } from '../components/Navigation/PullToRefreshIndicator';
 import { usePullToRefresh } from '../hooks/usePullToRefresh';
@@ -81,9 +81,32 @@ export const SearchPage: React.FC = () => {
   const [hasSearched, setHasSearched] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [userCoords, setUserCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [resolvedCurrentLoc, setResolvedCurrentLoc] = useState<{
+    name: string;
+    address: string;
+    shortAddress: string;
+    city?: string;
+    state?: string;
+    country?: string;
+    lat: number;
+    lng: number;
+    isFallback: boolean;
+  } | null>(null);
   const [locationStatus, setLocationStatus] = useState<LocationAccessStatus>('checking');
   const [locationStatusMsg, setLocationStatusMsg] = useState<string | null>(null);
   const [isLocatingCurrent, setIsLocatingCurrent] = useState<boolean>(false);
+  const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
+  const [addToFileDestination, setAddToFileDestination] = useState<Destination | null>(null);
+  const [recentlyAddedIds, setRecentlyAddedIds] = useState<Record<string, boolean>>({});
+  const [customNamePrompt, setCustomNamePrompt] = useState<{
+    coords: { lat: number; lng: number };
+    address: string;
+    shortAddress: string;
+    mode: 'collection' | 'modal';
+  } | null>(null);
+  const [customPlaceNameInput, setCustomPlaceNameInput] = useState('');
+  const userCoordsTimestampRef = useRef<number>(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
   const latestRequestIdRef = useRef<number>(0);
@@ -197,26 +220,69 @@ export const SearchPage: React.FC = () => {
     }
 
     let permStatusObj: PermissionStatus | null = null;
+    const resolveLocalityOnce = async (latitude: number, longitude: number) => {
+      try {
+        const rev = await geoapifyReverseGeocode(latitude, longitude);
+        setResolvedCurrentLoc({
+          name:
+            rev && !rev.isFallback && rev.name && rev.name !== 'Selected Location'
+              ? rev.name
+              : `GPS (${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°)`,
+          address: rev?.address || `${latitude.toFixed(5)}°, ${longitude.toFixed(5)}°`,
+          shortAddress:
+            rev?.shortAddress ||
+            [rev?.city, rev?.state, rev?.country].filter(Boolean).join(', ') ||
+            `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°`,
+          city: rev?.city,
+          state: rev?.state,
+          country: rev?.country,
+          lat: latitude,
+          lng: longitude,
+          isFallback: Boolean(rev?.isFallback),
+        });
+      } catch {
+        setResolvedCurrentLoc({
+          name: `GPS (${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°)`,
+          address: `${latitude.toFixed(5)}°, ${longitude.toFixed(5)}°`,
+          shortAddress: `${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°`,
+          lat: latitude,
+          lng: longitude,
+          isFallback: true,
+        });
+      }
+    };
+
     const probePosition = () => {
+      setIsLocatingCurrent(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          setUserCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          const { latitude, longitude } = pos.coords;
+          setUserCoords({ lat: latitude, lng: longitude });
+          userCoordsTimestampRef.current = Date.now();
           setLocationStatus('granted');
           setLocationStatusMsg(null);
+          setIsLocatingCurrent(false);
+          resolveLocalityOnce(latitude, longitude);
         },
         (err) => {
+          setIsLocatingCurrent(false);
+          setUserCoords(null);
+          setResolvedCurrentLoc(null);
           if (err.code === 1) {
             setLocationStatus('denied');
-            setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
+            setLocationStatusMsg('Allow location access in your browser or device settings, then tap Retry.');
           } else if (err.code === 2) {
             setLocationStatus('unavailable');
-            setLocationStatusMsg('Device location services appear to be turned off. Please turn on GPS and tap Retry.');
+            setLocationStatusMsg('Location could not be determined. Check your device location settings and tap Retry.');
           } else if (err.code === 3) {
             setLocationStatus('timeout');
-            setLocationStatusMsg('Location request timed out. Check your GPS signal and tap Retry.');
+            setLocationStatusMsg('Location request timed out. Tap Retry to try again.');
+          } else {
+            setLocationStatus('unavailable');
+            setLocationStatusMsg('Location is currently unavailable.');
           }
         },
-        { enableHighAccuracy: false, timeout: 6000, maximumAge: 120000 }
+        { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
       );
     };
 
@@ -403,119 +469,183 @@ export const SearchPage: React.FC = () => {
     setSelectedCollectionId(null);
   };
 
+  // Build a Destination object from GPS coordinates & reverse geocoding while preserving original coordinates
+  const buildCurrentLocationDestination = useCallback(
+    (
+      coords: { lat: number; lng: number },
+      rev: {
+        name?: string;
+        address?: string;
+        shortAddress?: string;
+        city?: string;
+        state?: string;
+        country?: string;
+        isFallback?: boolean;
+      } | null,
+      customName?: string
+    ): Destination => {
+      const coordLabel = `GPS (${coords.lat.toFixed(4)}°, ${coords.lng.toFixed(4)}°)`;
+      const resolvedName =
+        customName?.trim() ||
+        (rev && !rev.isFallback && rev.name && rev.name !== 'Selected Location'
+          ? rev.name
+          : rev?.city || coordLabel);
+      const address = rev?.address || `${coords.lat.toFixed(5)}°, ${coords.lng.toFixed(5)}°`;
+      const shortAddress =
+        rev?.shortAddress ||
+        [rev?.city, rev?.state, rev?.country].filter(Boolean).join(', ') ||
+        address;
+
+      return {
+        id: `geo_curr_${coords.lat.toFixed(5)}_${coords.lng.toFixed(5)}`,
+        placeId: `curr_${coords.lat.toFixed(5)}_${coords.lng.toFixed(5)}`,
+        name: resolvedName,
+        originalName: resolvedName,
+        isCurrentLocation: true,
+        isCustomName: Boolean(customName?.trim()),
+        address,
+        shortAddress,
+        city: rev?.city,
+        state: rev?.state,
+        country: rev?.country,
+        description: 'Current GPS Location',
+        coordinates: { lat: coords.lat, lng: coords.lng },
+        category: 'modern',
+        rating: 5.0,
+        reviewsCount: 1,
+        typicalVisitDurationMinutes: 30,
+        photoUrl: '',
+        tags: ['Current Location', 'GPS'],
+      };
+    },
+    []
+  );
+
   // Fetch fresh GPS coordinates and reverse-geocode via Geoapify proxy
-  const resolveCurrentLocationDestination = useCallback((): Promise<Destination | null> => {
-    return new Promise((resolve) => {
-      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-        setLocationStatus('unsupported');
-        setLocationStatusMsg('Geolocation is not supported on this browser or device.');
-        resolve(null);
-        return;
-      }
+  const resolveCurrentLocationDestination = useCallback(
+    (forceFreshGps = true): Promise<{ destination: Destination | null; isFallback: boolean }> => {
+      return new Promise((resolve) => {
+        if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+          setLocationStatus('unsupported');
+          setLocationStatusMsg('Geolocation is not supported on this browser or device.');
+          resolve({ destination: null, isFallback: false });
+          return;
+        }
 
-      setIsLocatingCurrent(true);
-      setLocationStatusMsg(null);
+        // Reuse very recent fix (< 30s) if not forcing a brand-new GPS read
+        const isFreshEnough =
+          !forceFreshGps &&
+          userCoords &&
+          resolvedCurrentLoc &&
+          Date.now() - userCoordsTimestampRef.current < 30000;
 
-      navigator.geolocation.getCurrentPosition(
-        async (pos) => {
-          const { latitude, longitude } = pos.coords;
-          setUserCoords({ lat: latitude, lng: longitude });
-          setLocationStatus('granted');
-          setLocationStatusMsg(null);
-
-          let placeName = 'Current Location';
-          let address = `${latitude.toFixed(5)}°, ${longitude.toFixed(5)}°`;
-          let shortAddress = address;
-          let city: string | undefined;
-          let state: string | undefined;
-          let country: string | undefined;
-
-          try {
-            const rev = await geoapifyReverseGeocode(latitude, longitude);
-            if (rev) {
-              placeName = rev.name && rev.name !== 'Selected Location' ? rev.name : (rev.city || 'Current Location');
-              address = rev.address || address;
-              shortAddress = rev.shortAddress || [rev.city, rev.state, rev.country].filter(Boolean).join(', ') || address;
-              city = rev.city;
-              state = rev.state;
-              country = rev.country;
-            }
-          } catch {}
-
-          setIsLocatingCurrent(false);
+        if (isFreshEnough && userCoords && resolvedCurrentLoc) {
           resolve({
-            id: `geo_curr_${latitude.toFixed(4)}_${longitude.toFixed(4)}`,
-            placeId: `curr_${latitude.toFixed(4)}_${longitude.toFixed(4)}`,
-            name: placeName,
-            originalName: placeName,
-            isCurrentLocation: true,
-            address,
-            shortAddress,
-            city,
-            state,
-            country,
-            description: 'Current GPS Location',
-            coordinates: { lat: latitude, lng: longitude },
-            category: 'modern',
-            rating: 5.0,
-            reviewsCount: 1,
-            typicalVisitDurationMinutes: 30,
-            photoUrl: '',
-            tags: ['Current Location', 'GPS'],
+            destination: buildCurrentLocationDestination(userCoords, resolvedCurrentLoc),
+            isFallback: resolvedCurrentLoc.isFallback,
           });
-        },
-        (err) => {
-          setIsLocatingCurrent(false);
-          if (err.code === 1) {
-            setLocationStatus('denied');
-            setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
-          } else if (err.code === 2) {
-            setLocationStatus('unavailable');
-            setLocationStatusMsg('Device location services appear to be turned off. Please turn on GPS and tap Retry.');
-          } else if (err.code === 3) {
-            setLocationStatus('timeout');
-            setLocationStatusMsg('Location request timed out. Check your GPS signal and tap Retry.');
-          } else {
-            setLocationStatus('unavailable');
-            setLocationStatusMsg('Could not retrieve your current location. Please try again.');
-          }
-          resolve(null);
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
-      );
-    });
-  }, []);
+          return;
+        }
 
-  const handleEnableOrRetryLocation = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+        setIsLocatingCurrent(true);
+        setLocationStatusMsg(null);
+
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            const { latitude, longitude } = pos.coords;
+            setUserCoords({ lat: latitude, lng: longitude });
+            userCoordsTimestampRef.current = Date.now();
+            setLocationStatus('granted');
+            setLocationStatusMsg(null);
+
+            let rev: Awaited<ReturnType<typeof geoapifyReverseGeocode>> | null = null;
+            try {
+              rev = await geoapifyReverseGeocode(latitude, longitude);
+            } catch {
+              rev = null;
+            }
+
+            const isFallback = !rev || Boolean(rev.isFallback) || rev.name === 'Selected Location';
+            const dest = buildCurrentLocationDestination({ lat: latitude, lng: longitude }, rev);
+
+            setResolvedCurrentLoc({
+              name: dest.name,
+              address: dest.address,
+              shortAddress: dest.shortAddress || dest.address,
+              city: dest.city,
+              state: dest.state,
+              country: dest.country,
+              lat: latitude,
+              lng: longitude,
+              isFallback,
+            });
+
+            setIsLocatingCurrent(false);
+            resolve({ destination: dest, isFallback });
+          },
+          (err) => {
+            setIsLocatingCurrent(false);
+            if (err.code === 1) {
+              setLocationStatus('denied');
+              setLocationStatusMsg('Allow location access in your browser or device settings, then tap Retry.');
+            } else if (err.code === 2) {
+              setLocationStatus('unavailable');
+              setLocationStatusMsg('Location could not be determined. Check your device location settings and tap Retry.');
+            } else if (err.code === 3) {
+              setLocationStatus('timeout');
+              setLocationStatusMsg('Location request timed out. Tap Retry to try again.');
+            } else {
+              setLocationStatus('unavailable');
+              setLocationStatusMsg('Could not retrieve your current location. Please try again.');
+            }
+            resolve({ destination: null, isFallback: false });
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: forceFreshGps ? 0 : 30000 }
+        );
+      });
+    },
+    [userCoords, resolvedCurrentLoc, buildCurrentLocationDestination]
+  );
+
+  const handleEnableOrRetryLocation = async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
     if (isLocatingCurrent) return;
-    const dest = await resolveCurrentLocationDestination();
-    if (dest) {
-      showToast({ type: 'success', title: 'Location enabled' });
+    const { destination } = await resolveCurrentLocationDestination(true);
+    if (destination) {
+      showToast({ type: 'success', title: `Location enabled: ${destination.name}` });
     }
   };
 
-  const handleSelectCurrentLocation = async () => {
-    if (isLocatingCurrent) return;
-    if (locationStatus === 'unsupported') return;
-    const dest = await resolveCurrentLocationDestination();
-    if (!dest) return;
-    navigate('/dashboard', {
-      state: { previewDestination: dest },
-    });
-  };
-
-  const handleAddCurrentLocationToCollection = async (e: React.MouseEvent) => {
+  const handleAddCurrentLocation = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isLocatingCurrent || addingDestId) return;
-    const dest = await resolveCurrentLocationDestination();
-    if (!dest) return;
-    await handleDirectAddToCollection(dest, e);
+
+    const { destination, isFallback } = await resolveCurrentLocationDestination(true);
+    if (!destination) return;
+
+    const targetMode: 'collection' | 'modal' = selectedCollectionIdRef.current ? 'collection' : 'modal';
+
+    if (isFallback) {
+      setCustomPlaceNameInput('');
+      setCustomNamePrompt({
+        coords: destination.coordinates,
+        address: destination.address,
+        shortAddress: destination.shortAddress || destination.address,
+        mode: targetMode,
+      });
+      return;
+    }
+
+    if (targetMode === 'collection') {
+      await handleDirectAddToCollection(destination, e);
+    } else {
+      setAddToFileDestination(destination);
+    }
   };
 
-  // Directly add a search suggestion into the currently opened collection (no modal)
-  const handleDirectAddToCollection = async (destination: Destination, e: React.MouseEvent) => {
-    e.stopPropagation();
+  // Directly add a search suggestion into the currently opened collection (no modal, no redirect)
+  const handleDirectAddToCollection = async (destination: Destination, e?: React.MouseEvent) => {
+    e?.stopPropagation();
     const targetTripId = selectedCollectionIdRef.current;
     if (!targetTripId || addingDestId) return;
 
@@ -560,9 +690,10 @@ export const SearchPage: React.FC = () => {
         saveLocalTrips(next, userId);
         return next;
       });
+      setRecentlyAddedIds((prev) => ({ ...prev, [destination.id]: true }));
 
       if (selectedCollectionIdRef.current === targetTripId) {
-        showToast({ type: 'success', title: `Added to ${targetTrip.name}` });
+        showToast({ type: 'success', title: `Added ${destination.name} to ${targetTrip.name}` });
       }
     } catch (err: any) {
       showToast({
@@ -603,8 +734,7 @@ export const SearchPage: React.FC = () => {
     setSearchHistory([]);
   };
 
-  // Select a suggestion: record in history and preview on the map without auto-adding
-  const handleSelectSuggestion = (destination: Destination) => {
+  const recordSuggestionToHistory = (destination: Destination) => {
     const subtitle =
       [destination.city, destination.state, destination.country]
         .filter((v, i, arr) => Boolean(v) && v !== destination.name && arr.indexOf(v) === i)
@@ -617,15 +747,24 @@ export const SearchPage: React.FC = () => {
       subtitle,
     });
     setSearchHistory(updated);
+  };
 
+  // Select a suggestion: record in history and add to trip collection without redirecting to Map
+  const handleSelectSuggestion = (destination: Destination) => {
+    recordSuggestionToHistory(destination);
+    if (selectedCollectionIdRef.current) {
+      handleDirectAddToCollection(destination);
+    } else {
+      setAddToFileDestination(destination);
+    }
+  };
+
+  // View destination on map (explicit Map navigation action only)
+  const handleViewOnMap = (destination: Destination) => {
+    recordSuggestionToHistory(destination);
     navigate('/dashboard', {
       state: { previewDestination: destination },
     });
-  };
-
-  // View destination on map (navigate to dashboard and center/focus)
-  const handleViewOnMap = (destination: Destination) => {
-    handleSelectSuggestion(destination);
   };
 
   // Existing trip names for duplicate validation
@@ -686,13 +825,23 @@ export const SearchPage: React.FC = () => {
               />
 
               <input
+                ref={searchInputRef}
                 type="text"
                 value={searchQuery}
                 onChange={handleInputChange}
+                onFocus={() => setIsSearchFocused(true)}
+                onBlur={() => {
+                  // Delay blur slightly so button taps inside suggestions complete cleanly
+                  setTimeout(() => {
+                    if (document.activeElement !== searchInputRef.current) {
+                      setIsSearchFocused(false);
+                    }
+                  }, 150);
+                }}
                 placeholder="People and destinations"
                 aria-label="Search people and destinations"
                 data-testid="search-input"
-                className={`w-full pl-10 pr-10 py-3 rounded-2xl text-sm font-medium border transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                className={`w-full pl-10 pr-10 py-3 rounded-2xl text-base font-medium border transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
                   isDark
                     ? 'bg-slate-900 border-slate-800 text-white placeholder-slate-500 focus:border-indigo-500/50 shadow-inner'
                     : 'bg-slate-100 border-slate-200 text-slate-900 placeholder-slate-400 focus:bg-white focus:border-indigo-400 shadow-inner'
@@ -721,195 +870,298 @@ export const SearchPage: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
-        {/* Always-Visible First Suggestion: Current Location */}
-        <section aria-label="Current Location Option">
-          {(() => {
-            const isLocationError =
-              locationStatus === 'denied' ||
-              locationStatus === 'unavailable' ||
-              locationStatus === 'timeout' ||
-              locationStatus === 'unsupported';
-            const hasCurrentLocInCollection = Boolean(
-              selectedCollection &&
-                userCoords &&
-                selectedCollection.stops?.some(
-                  (s) =>
-                    s.isCurrentLocation ||
-                    (Math.abs(s.coordinates.lat - userCoords.lat) < 0.001 &&
-                      Math.abs(s.coordinates.lng - userCoords.lng) < 0.001)
-                )
-            );
+        {/* Compact Location Permission Card (Default Search Page when search input is not focused) */}
+        {!isSearchFocused && !hasSearched && !selectedCollection && (
+          <section aria-label="Location Permission">
+            {(() => {
+              const isGrantedWithCoords = locationStatus === 'granted' && Boolean(userCoords);
+              const isDenied = locationStatus === 'denied';
+              const isLocating = isLocatingCurrent || locationStatus === 'checking';
 
-            return (
-              <div
-                data-testid="current-location-suggestion"
-                onClick={() => {
-                  if (locationStatus !== 'unsupported') {
-                    handleSelectCurrentLocation();
-                  }
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if ((e.key === 'Enter' || e.key === ' ') && locationStatus !== 'unsupported') {
-                    e.preventDefault();
-                    handleSelectCurrentLocation();
-                  }
-                }}
-                className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 rounded-2xl border transition-colors cursor-pointer ${
-                  isLocationError
-                    ? isDark
-                      ? 'bg-amber-500/10 border-amber-500/30 hover:bg-amber-500/15 text-slate-100'
-                      : 'bg-amber-50 border-amber-200 hover:bg-amber-100/70 text-slate-900'
-                    : isDark
-                    ? 'bg-indigo-500/10 border-indigo-500/30 hover:bg-indigo-500/15 text-slate-100'
-                    : 'bg-indigo-50/80 border-indigo-200 hover:bg-indigo-100/70 text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div
-                    className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
-                      isLocationError
-                        ? 'bg-amber-500/20 text-amber-500'
-                        : 'bg-emerald-500/20 text-emerald-500'
-                    }`}
-                  >
-                    {isLocatingCurrent ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : isLocationError ? (
-                      <AlertCircle className="w-4 h-4" />
-                    ) : (
-                      <LocateFixed className="w-4 h-4" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <p className="text-sm font-bold truncate leading-snug">
-                        Current Location
-                      </p>
-                      <span
-                        className={`text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${
-                          isLocationError
-                            ? 'bg-amber-500/20 text-amber-500'
-                            : 'bg-emerald-500/20 text-emerald-500'
-                        }`}
-                      >
-                        GPS
-                      </span>
-                    </div>
-                    <p
-                      data-testid="current-location-status-text"
-                      className={`text-xs mt-0.5 line-clamp-2 ${
-                        isDark ? 'text-slate-300' : 'text-slate-600'
+              return (
+                <div
+                  data-testid="location-permission-card"
+                  onClick={() => {
+                    if (!isGrantedWithCoords && !isLocating && locationStatus !== 'unsupported') {
+                      handleEnableOrRetryLocation();
+                    }
+                  }}
+                  role={!isGrantedWithCoords ? 'button' : undefined}
+                  tabIndex={!isGrantedWithCoords ? 0 : undefined}
+                  onKeyDown={(e) => {
+                    if (
+                      !isGrantedWithCoords &&
+                      !isLocating &&
+                      locationStatus !== 'unsupported' &&
+                      (e.key === 'Enter' || e.key === ' ')
+                    ) {
+                      e.preventDefault();
+                      handleEnableOrRetryLocation();
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border transition-colors ${
+                    !isGrantedWithCoords && locationStatus !== 'unsupported' ? 'cursor-pointer' : ''
+                  } ${
+                    isDenied
+                      ? isDark
+                        ? 'bg-amber-500/10 border-amber-500/30 text-slate-100'
+                        : 'bg-amber-50 border-amber-200 text-slate-900'
+                      : isGrantedWithCoords
+                      ? isDark
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-slate-100'
+                        : 'bg-emerald-50/80 border-emerald-200 text-slate-900'
+                      : isDark
+                      ? 'bg-slate-900/70 border-slate-800 hover:bg-slate-800/70 text-slate-100'
+                      : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-900 shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div
+                      className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                        isDenied
+                          ? 'bg-amber-500/20 text-amber-500'
+                          : isGrantedWithCoords
+                          ? 'bg-emerald-500/20 text-emerald-500'
+                          : 'bg-indigo-500/15 text-indigo-500'
                       }`}
                     >
-                      {isLocatingCurrent
-                        ? 'Obtaining your current GPS position...'
-                        : locationStatusMsg
-                        ? locationStatusMsg
-                        : selectedCollection
-                        ? `Use GPS to add your current location to "${selectedCollection.name}"`
-                        : 'Use your device GPS position'}
-                    </p>
+                      {isLocating ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : isDenied ? (
+                        <AlertCircle className="w-4 h-4" />
+                      ) : (
+                        <LocateFixed className="w-4 h-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold leading-snug truncate">
+                        {isLocating
+                          ? 'Locating...'
+                          : isGrantedWithCoords
+                          ? 'Location Enabled'
+                          : isDenied
+                          ? 'Location Access Required'
+                          : 'Enable Location'}
+                      </p>
+                      <p
+                        data-testid="current-location-status-text"
+                        className={`text-[11px] mt-0.5 leading-snug ${
+                          isDark ? 'text-slate-400' : 'text-slate-500'
+                        }`}
+                      >
+                        {isLocating
+                          ? 'Checking your location access...'
+                          : isGrantedWithCoords
+                          ? 'Your location is available'
+                          : isDenied
+                          ? 'Allow location access in your settings. Open your browser site settings or device Location Settings, then tap Retry.'
+                          : locationStatusMsg || 'Find places near you'}
+                      </p>
+                    </div>
                   </div>
-                </div>
 
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {isLocatingCurrent ? (
-                    <span className="text-[11px] font-semibold text-emerald-500">Locating...</span>
-                  ) : locationStatus === 'denied' || locationStatus === 'unavailable' || locationStatus === 'timeout' ? (
+                  {!isLocating && !isGrantedWithCoords && (
                     <button
                       type="button"
-                      onClick={handleEnableOrRetryLocation}
-                      data-testid="retry-location-btn"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-xs transition active:scale-95"
+                      onClick={(e) => handleEnableOrRetryLocation(e)}
+                      data-testid={isDenied ? 'retry-location-btn' : 'enable-location-btn'}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-xs transition active:scale-95 flex-shrink-0 ${
+                        isDenied
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                      }`}
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>Retry</span>
+                      {isDenied ? <RefreshCw className="w-3 h-3" /> : <LocateFixed className="w-3 h-3" />}
+                      <span>{isDenied ? 'Retry' : 'Enable'}</span>
                     </button>
-                  ) : locationStatus === 'prompt' || locationStatus === 'checking' ? (
-                    <button
-                      type="button"
-                      onClick={handleEnableOrRetryLocation}
-                      data-testid="enable-location-btn"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition active:scale-95"
-                    >
-                      <LocateFixed className="w-3 h-3" />
-                      <span>Enable Location</span>
-                    </button>
-                  ) : locationStatus === 'granted' && selectedCollection ? (
-                    hasCurrentLocInCollection ? (
-                      <span
-                        data-testid="current-location-added-badge"
-                        onClick={(e) => e.stopPropagation()}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>Added</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={Boolean(addingDestId)}
-                        onClick={handleAddCurrentLocationToCollection}
-                        data-testid="current-location-add-btn"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <span>Add</span>
-                      </button>
-                    )
-                  ) : locationStatus === 'granted' ? (
-                    <ArrowUpRight
-                      className={`w-4 h-4 ${isDark ? 'text-indigo-400' : 'text-indigo-600'}`}
-                    />
-                  ) : null}
+                  )}
                 </div>
-              </div>
-            );
-          })()}
-        </section>
-        {/* VIEW 1: Google Maps-Style Compact Live Autocomplete Suggestions */}
-        {hasSearched && (
-          <section className="space-y-2 animate-fade-in" aria-label="Search Suggestions">
-            {searchError ? (
-              <div
-                className={`text-center py-8 px-4 rounded-2xl border ${
-                  isDark ? 'bg-slate-900/50 border-slate-800 text-slate-300' : 'bg-white border-slate-200 text-slate-700 shadow-xs'
-                }`}
-              >
-                <p className="text-xs font-semibold">{searchError}</p>
-              </div>
-            ) : searchResults.length === 0 && !isSearching ? (
-              <div
-                className={`text-center py-10 px-4 rounded-2xl border ${
-                  isDark ? 'bg-slate-900/40 border-slate-800' : 'bg-white border-slate-200 shadow-xs'
-                }`}
-              >
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/10 text-indigo-400 flex items-center justify-center mx-auto mb-2.5">
-                  <Globe2 className="w-5 h-5" />
+              );
+            })()}
+          </section>
+        )}
+
+        {/* VIEW 1: Search Suggestions (Current Location always first on focus or query, followed by place results) */}
+        {(isSearchFocused || hasSearched || searchQuery.trim().length > 0) && (
+          <section
+            className="space-y-2 animate-fade-in"
+            aria-label="Search Suggestions"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            <div
+              data-testid="search-suggestions-list"
+              className={`rounded-2xl border divide-y overflow-hidden shadow-xs overscroll-contain ${
+                isDark
+                  ? 'bg-slate-900/80 border-slate-800 divide-slate-800/80'
+                  : 'bg-white border-slate-200 divide-slate-100'
+              }`}
+            >
+              {/* First Suggestion Row: Current Location */}
+              {(() => {
+                const isGrantedWithCoords = locationStatus === 'granted' && Boolean(userCoords);
+                const isDenied = locationStatus === 'denied';
+                const currentLocCandidate: Destination | null =
+                  isGrantedWithCoords && userCoords
+                    ? buildCurrentLocationDestination(userCoords, resolvedCurrentLoc)
+                    : null;
+
+                const isCurrentLocInSelectedCollection = Boolean(
+                  selectedCollection &&
+                    currentLocCandidate &&
+                    (hasDuplicateStop(selectedCollection.stops, currentLocCandidate) ||
+                      Boolean(findDuplicateStop(selectedCollection.stops, currentLocCandidate)))
+                );
+                const isCurrentLocRecentlyAdded = Boolean(
+                  !selectedCollection &&
+                    currentLocCandidate &&
+                    recentlyAddedIds[currentLocCandidate.id]
+                );
+
+                return (
+                  <div
+                    data-testid="current-location-suggestion"
+                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors ${
+                      isDark
+                        ? 'bg-indigo-500/5 hover:bg-slate-800/70 text-slate-100'
+                        : 'bg-indigo-50/40 hover:bg-slate-50 text-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <div
+                        className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
+                          isGrantedWithCoords
+                            ? 'bg-emerald-500/20 text-emerald-500'
+                            : isDenied
+                            ? 'bg-amber-500/20 text-amber-500'
+                            : 'bg-indigo-500/15 text-indigo-500'
+                        }`}
+                      >
+                        {isLocatingCurrent ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : isDenied ? (
+                          <AlertCircle className="w-4 h-4" />
+                        ) : (
+                          <LocateFixed className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-sm font-bold truncate leading-snug">
+                            Current Location
+                          </p>
+                          <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-500">
+                            GPS
+                          </span>
+                        </div>
+                        <p
+                          data-testid="current-location-locality"
+                          className={`text-xs font-medium truncate mt-0.5 ${
+                            isDark ? 'text-slate-200' : 'text-slate-700'
+                          }`}
+                        >
+                          {isLocatingCurrent
+                            ? 'Locating...'
+                            : isGrantedWithCoords
+                            ? resolvedCurrentLoc?.name ||
+                              `GPS (${userCoords!.lat.toFixed(4)}°, ${userCoords!.lng.toFixed(4)}°)`
+                            : isDenied
+                            ? 'Location Access Required'
+                            : 'Location unavailable'}
+                        </p>
+                        <p
+                          data-testid="current-location-address"
+                          className={`text-[11px] truncate ${
+                            isDark ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {isLocatingCurrent
+                            ? 'Retrieving your GPS coordinates...'
+                            : isGrantedWithCoords
+                            ? resolvedCurrentLoc?.address ||
+                              `${userCoords!.lat.toFixed(5)}°, ${userCoords!.lng.toFixed(5)}°`
+                            : isDenied
+                            ? 'Allow location access in your browser or device settings'
+                            : locationStatusMsg || 'Enable location to add your current position'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      {!isGrantedWithCoords ? (
+                        <button
+                          type="button"
+                          onClick={(e) => handleEnableOrRetryLocation(e)}
+                          disabled={isLocatingCurrent}
+                          data-testid="enable-location-suggestion-btn"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold shadow-xs transition active:scale-95 disabled:opacity-50 ${
+                            isDenied
+                              ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                              : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                          }`}
+                        >
+                          <LocateFixed className="w-3 h-3" />
+                          <span>{isDenied ? 'Retry' : 'Enable Location'}</span>
+                        </button>
+                      ) : isCurrentLocInSelectedCollection || isCurrentLocRecentlyAdded ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            if (!selectedCollection) {
+                              handleAddCurrentLocation(e);
+                            } else {
+                              e.stopPropagation();
+                            }
+                          }}
+                          data-testid="current-location-added-badge"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
+                        >
+                          <Check className="w-3 h-3" />
+                          <span>Added</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(addingDestId) || isLocatingCurrent}
+                          onClick={handleAddCurrentLocation}
+                          data-testid="current-location-add-btn"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50"
+                        >
+                          {isLocatingCurrent ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Plus className="w-3 h-3" />
+                          )}
+                          <span>Add</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Normal Search Suggestions below Current Location */}
+              {hasSearched && searchError ? (
+                <div className="text-center py-6 px-4">
+                  <p className="text-xs font-semibold text-rose-400">{searchError}</p>
                 </div>
-                <h3 className="text-sm font-bold">No matching places found</h3>
-                <p className="text-xs text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
-                  No results for "{searchQuery}". Try another village, city, landmark, or address.
-                </p>
-              </div>
-            ) : (
-              <div
-                data-testid="search-suggestions-list"
-                className={`rounded-2xl border divide-y overflow-hidden shadow-xs overscroll-contain ${
-                  isDark
-                    ? 'bg-slate-900/80 border-slate-800 divide-slate-800/80'
-                    : 'bg-white border-slate-200 divide-slate-100'
-                }`}
-              >
-                {searchResults.slice(0, 8).map((dest) => {
+              ) : hasSearched && searchResults.length === 0 && !isSearching ? (
+                <div className="text-center py-8 px-4">
+                  <Globe2 className="w-5 h-5 text-indigo-400 mx-auto mb-2" />
+                  <h3 className="text-sm font-bold">No matching places found</h3>
+                  <p className="text-xs text-slate-400 max-w-xs mx-auto mt-1 leading-relaxed">
+                    No results for "{searchQuery}". Try another village, city, landmark, or address.
+                  </p>
+                </div>
+              ) : (
+                hasSearched &&
+                searchResults.slice(0, 8).map((dest) => {
                   const secondaryText = dest.shortAddress || dest.address;
 
                   const isAlreadyInCollection = selectedCollection
                     ? hasDuplicateStop(selectedCollection.stops, dest) ||
                       Boolean(findDuplicateStop(selectedCollection.stops, dest))
                     : false;
+                  const isRecentlyAdded = !selectedCollection && Boolean(recentlyAddedIds[dest.id]);
                   const isAddingThis = addingDestId === dest.id;
 
                   return (
@@ -957,23 +1209,63 @@ export const SearchPage: React.FC = () => {
                         </div>
                       </div>
 
-                      {selectedCollection ? (
-                        isAlreadyInCollection ? (
-                          <span
-                            data-testid="collection-already-added-badge"
-                            onClick={(e) => e.stopPropagation()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 flex-shrink-0"
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleViewOnMap(dest);
+                          }}
+                          data-testid="view-on-map-btn"
+                          className={`p-1.5 rounded-xl transition ${
+                            isDark
+                              ? 'text-slate-400 hover:text-indigo-400 hover:bg-slate-800'
+                              : 'text-slate-500 hover:text-indigo-600 hover:bg-slate-100'
+                          }`}
+                          title="View on Map"
+                          aria-label={`View ${dest.name} on Map`}
+                        >
+                          <Compass className="w-4 h-4" />
+                        </button>
+
+                        {isAlreadyInCollection || isRecentlyAdded ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (!selectedCollection) {
+                                setAddToFileDestination(dest);
+                              }
+                            }}
+                            data-testid={
+                              selectedCollection
+                                ? 'collection-already-added-badge'
+                                : 'search-already-added-badge'
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-500 border border-emerald-500/30"
                           >
                             <Check className="w-3 h-3" />
                             <span>Added</span>
-                          </span>
+                          </button>
                         ) : (
                           <button
                             type="button"
                             disabled={Boolean(addingDestId)}
-                            onClick={(e) => handleDirectAddToCollection(dest, e)}
-                            data-testid="collection-direct-add-btn"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50 flex-shrink-0"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (selectedCollection) {
+                                handleDirectAddToCollection(dest, e);
+                              } else {
+                                recordSuggestionToHistory(dest);
+                                setAddToFileDestination(dest);
+                              }
+                            }}
+                            data-testid={
+                              selectedCollection
+                                ? 'collection-direct-add-btn'
+                                : 'search-add-btn'
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white shadow-xs transition disabled:opacity-50"
                           >
                             {isAddingThis ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
@@ -982,19 +1274,13 @@ export const SearchPage: React.FC = () => {
                             )}
                             <span>Add</span>
                           </button>
-                        )
-                      ) : (
-                        <ArrowUpRight
-                          className={`w-4 h-4 flex-shrink-0 ${
-                            isDark ? 'text-slate-500' : 'text-slate-400'
-                          }`}
-                        />
-                      )}
+                        )}
+                      </div>
                     </div>
                   );
-                })}
-              </div>
-            )}
+                })
+              )}
+            </div>
           </section>
         )}
 
@@ -1363,6 +1649,118 @@ export const SearchPage: React.FC = () => {
         onResetRoute={() => {}}
         onOpenHelp={() => {}}
       />
+
+      {/* Add to Trip Collection Modal (Global Search Page — stays on Search after saving) */}
+      <AddToFileModal
+        isOpen={Boolean(addToFileDestination)}
+        onClose={() => setAddToFileDestination(null)}
+        destination={addToFileDestination}
+        trips={trips}
+        userId={userId}
+        token={user?.token}
+        onTripUpdated={(updatedTrip) => {
+          setTrips((prev) => {
+            const next = prev.map((t) => (t.id === updatedTrip.id ? updatedTrip : t));
+            saveLocalTrips(next, userId);
+            return next;
+          });
+          if (addToFileDestination) {
+            setRecentlyAddedIds((prev) => ({ ...prev, [addToFileDestination.id]: true }));
+          }
+        }}
+        onTripCreated={(newTrip) => {
+          setTrips((prev) => {
+            const next = [newTrip, ...prev.filter((t) => t.id !== newTrip.id)];
+            saveLocalTrips(next, userId);
+            return next;
+          });
+          if (addToFileDestination) {
+            setRecentlyAddedIds((prev) => ({ ...prev, [addToFileDestination.id]: true }));
+          }
+        }}
+        onSuccessToast={(msg) => showToast({ type: 'success', title: msg })}
+        onWarningToast={(msg) => showToast({ type: 'warning', title: msg })}
+      />
+
+      {/* Custom Place Name Fallback Modal (when reverse geocoding fails) */}
+      {customNamePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 modal-overlay-safe"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="custom-location-name-title"
+          data-testid="custom-location-name-modal"
+        >
+          <div
+            className={`w-full max-w-sm rounded-3xl border p-5 shadow-2xl space-y-4 ${
+              isDark ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div>
+              <h3 id="custom-location-name-title" className="text-base font-bold">
+                Name this location
+              </h3>
+              <p className={`text-xs mt-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                Could not look up a place name for {customNamePrompt.coords.lat.toFixed(4)}°,{' '}
+                {customNamePrompt.coords.lng.toFixed(4)}°. Enter a custom name or save with coordinates.
+              </p>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const dest = buildCurrentLocationDestination(
+                  customNamePrompt.coords,
+                  {
+                    address: customNamePrompt.address,
+                    shortAddress: customNamePrompt.shortAddress,
+                    isFallback: true,
+                  },
+                  customPlaceNameInput.trim() || undefined
+                );
+                const mode = customNamePrompt.mode;
+                setCustomNamePrompt(null);
+                if (mode === 'collection') {
+                  await handleDirectAddToCollection(dest);
+                } else {
+                  setAddToFileDestination(dest);
+                }
+              }}
+              className="space-y-3"
+            >
+              <input
+                type="text"
+                value={customPlaceNameInput}
+                onChange={(e) => setCustomPlaceNameInput(e.target.value)}
+                placeholder={`GPS (${customNamePrompt.coords.lat.toFixed(4)}°, ${customNamePrompt.coords.lng.toFixed(4)}°)`}
+                className={`w-full px-3.5 py-2.5 rounded-xl text-base border focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-800 text-white placeholder-slate-500'
+                    : 'bg-slate-50 border-slate-200 text-slate-900 placeholder-slate-400'
+                }`}
+                autoFocus
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomNamePrompt(null)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                    isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white shadow-xs transition active:scale-95"
+                >
+                  {customPlaceNameInput.trim() ? 'Continue' : 'Save GPS Location'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Bottom Navigation Bar (With highlighted Search tab) */}
       <MobileBottomNav

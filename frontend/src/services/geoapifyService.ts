@@ -457,7 +457,16 @@ export async function geoapifyAutocomplete(
 export async function geoapifyReverseGeocode(
   lat: number,
   lng: number
-): Promise<{ name: string; address: string; shortAddress: string; city?: string; state?: string; country?: string }> {
+): Promise<{
+  name: string;
+  locality?: string;
+  address: string;
+  shortAddress: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  isFallback?: boolean;
+}> {
   const cacheKey = `${lat.toFixed(4)},${lng.toFixed(4)}`;
   if (reverseCache.has(cacheKey)) {
     return reverseCache.get(cacheKey)!;
@@ -486,19 +495,52 @@ export async function geoapifyReverseGeocode(
     const first = data.features?.[0]?.properties;
 
     if (first) {
-      const name = first.name || first.address_line1 || 'Pinned Location';
-      const address = first.formatted || `${name}, India`;
-      const shortAddress = first.address_line1 && first.city 
-        ? `${first.address_line1}, ${first.city}` 
-        : formatShortAddress(address);
+      const localityPart = (
+        first.suburb ||
+        first.neighbourhood ||
+        first.quarter ||
+        first.village ||
+        first.town ||
+        first.city_district ||
+        first.district ||
+        first.name ||
+        first.address_line1 ||
+        ''
+      ).trim();
+      const cityPart = (
+        first.city ||
+        first.town ||
+        first.village ||
+        first.county ||
+        first.state_district ||
+        ''
+      ).trim();
+
+      let resolvedName = localityPart || cityPart || first.state || first.country || 'Pinned Location';
+      if (
+        localityPart &&
+        cityPart &&
+        localityPart.toLowerCase() !== cityPart.toLowerCase() &&
+        !localityPart.toLowerCase().includes(cityPart.toLowerCase())
+      ) {
+        resolvedName = `${localityPart}, ${cityPart}`;
+      }
+
+      const address = first.formatted || [resolvedName, first.state, first.country].filter(Boolean).join(', ');
+      const regionSummary = [first.state, first.country].filter(Boolean).join(', ');
+      const shortAddress =
+        regionSummary ||
+        (first.address_line1 && first.city ? `${first.address_line1}, ${first.city}` : formatShortAddress(address));
 
       const result = {
-        name,
+        name: resolvedName,
+        locality: localityPart || cityPart || resolvedName,
         address,
         shortAddress,
-        city: first.city || first.county,
+        city: cityPart || undefined,
         state: first.state,
         country: first.country,
+        isFallback: false,
       };
 
       reverseCache.set(cacheKey, result);
@@ -513,6 +555,7 @@ export async function geoapifyReverseGeocode(
     name: 'Selected Location',
     address: `${lat.toFixed(4)}°, ${lng.toFixed(4)}°`,
     shortAddress: `${lat.toFixed(4)}°, ${lng.toFixed(4)}°`,
+    isFallback: true,
   };
 }
 
