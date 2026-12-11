@@ -1,5 +1,6 @@
 import type { SelectedStop, TravelMode, SharedTripData, TripCollection, AllTripsPreferences } from '../types';
 import { deduplicateStops } from '../utils/placeMatching';
+import { isNativeApp, PRODUCTION_API_ORIGIN, PUBLIC_WEB_ORIGIN } from './platform';
 
 export interface SavedTrip {
   id: string;
@@ -77,6 +78,8 @@ export function getSavedTrip(userId?: string | null): SavedTrip | null {
  * Resolves the backend URL dynamically (uses query param, localStorage, VITE_BACKEND_URL, or candidate fallbacks)
  */
 export function getBackendUrl(): string {
+  if (isNativeApp()) return PRODUCTION_API_ORIGIN;
+
   if (typeof window !== 'undefined') {
     // Check if passed via URL parameter e.g. ?backend=https://...
     try {
@@ -126,7 +129,7 @@ export function getBackendUrl(): string {
     return envUrl.replace(/\/+$/, '');
   }
 
-  return 'https://vazhikatti-06we.onrender.com';
+  return PRODUCTION_API_ORIGIN;
 }
 
 /**
@@ -291,12 +294,12 @@ export function encodeTripToUrl(
     };
     const jsonStr = JSON.stringify(compact);
     const b64 = btoa(encodeURIComponent(jsonStr));
-    const origin = window.location.origin;
-    const pathname = window.location.pathname;
+    const origin = isNativeApp() ? PUBLIC_WEB_ORIGIN : window.location.origin;
+    const pathname = isNativeApp() ? '/' : window.location.pathname;
     return `${origin}${pathname}#/dashboard?trip=${b64}`;
   } catch (err) {
     console.error('[RouteWise] Failed to encode trip to URL:', err);
-    return window.location.href;
+    return isNativeApp() ? PUBLIC_WEB_ORIGIN : window.location.href;
   }
 }
 
@@ -421,7 +424,7 @@ export async function createSharedTrip(params: {
   const isProd = typeof window !== 'undefined' && 
     !window.location.hostname.includes('localhost') && 
     !window.location.hostname.includes('127.0.0.1');
-  const origin = isProd ? 'https://vazhikatti-route.vercel.app' : window.location.origin;
+  const origin = isNativeApp() || isProd ? PUBLIC_WEB_ORIGIN : window.location.origin;
 
   let finalShareUrl: string;
   if (generatedShareId) {
@@ -878,7 +881,7 @@ export async function createTripCollectionShare(params: {
   const isProd = typeof window !== 'undefined' && 
     !window.location.hostname.includes('localhost') && 
     !window.location.hostname.includes('127.0.0.1');
-  const baseDomain = isProd ? 'https://vazhikatti-route.vercel.app' : window.location.origin;
+  const baseDomain = isNativeApp() || isProd ? PUBLIC_WEB_ORIGIN : window.location.origin;
 
   let fallbackB64 = '';
   if (stops && stops.length > 0) {

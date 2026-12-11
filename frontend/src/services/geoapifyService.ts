@@ -1,4 +1,5 @@
 import type { SelectedStop, TravelMode, Destination, PlaceCategory } from '../types';
+import { isNativeApp, PRODUCTION_API_ORIGIN } from './platform';
 
 // Fallback short address formatter
 function formatShortAddress(address: string): string {
@@ -19,6 +20,7 @@ const FALLBACK_GEOAPIFY_KEY = '37474d11d3de48b0a71f97304ab9cff1';
  * Returns the active Geoapify API Key from environment or fallback
  */
 export function getGeoapifyApiKey(): string {
+  if (import.meta.env.MODE === 'android' || isNativeApp()) return '';
   if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEOAPIFY_API_KEY) {
     const key = import.meta.env.VITE_GEOAPIFY_API_KEY.trim();
     if (key && key !== 'YOUR_GEOAPIFY_API_KEY') {
@@ -32,6 +34,7 @@ export function getGeoapifyApiKey(): string {
  * Checks whether a valid Geoapify API key is present
  */
 export function isGeoapifyConfigured(): boolean {
+  if (isNativeApp()) return true;
   const key = getGeoapifyApiKey();
   return Boolean(key && key.length > 10);
 }
@@ -40,6 +43,11 @@ export function isGeoapifyConfigured(): boolean {
  * Returns the MapLibre style JSON URL for the chosen map theme
  */
 export function getGeoapifyMapStyleUrl(theme: 'roadmap' | 'dark' | 'satellite' = 'roadmap'): string {
+  if (isNativeApp()) {
+    const proxyTheme = theme === 'dark' ? 'dark' : 'osm-bright';
+    return `${PRODUCTION_API_ORIGIN}/api/map/style?theme=${proxyTheme}`;
+  }
+
   const apiKey = getGeoapifyApiKey();
   if (theme === 'dark') {
     return `https://maps.geoapify.com/v1/styles/dark-matter/style.json?apiKey=${apiKey}`;
@@ -324,7 +332,8 @@ export async function geoapifyAutocomplete(
 
     let data: any = null;
     try {
-      const proxyRes = await fetch(`/api/places/autocomplete?${proxyParams.toString()}`, {
+      const proxyOrigin = isNativeApp() ? PRODUCTION_API_ORIGIN : '';
+      const proxyRes = await fetch(`${proxyOrigin}/api/places/autocomplete?${proxyParams.toString()}`, {
         signal: combinedSignal,
       });
       if (proxyRes.ok) {
@@ -340,6 +349,7 @@ export async function geoapifyAutocomplete(
 
     // Fallback to direct Geoapify only if backend proxy is unavailable (e.g. static preview)
     if (!data) {
+      if (isNativeApp()) return [];
       const apiKey = getGeoapifyApiKey();
       const hasBias = typeof options.biasLat === 'number' && typeof options.biasLon === 'number';
       const buildDirectUrl = (extraFilter?: string) => {
@@ -477,6 +487,7 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<any 
 
 function getReverseProxyUrls(lat: number, lng: number, apiKey: string): string[] {
   const qs = `lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}`;
+  if (isNativeApp()) return [`${PRODUCTION_API_ORIGIN}/api/places/reverse?${qs}`];
   const urls: string[] = [];
 
   if (typeof window !== 'undefined') {
@@ -495,7 +506,7 @@ function getReverseProxyUrls(lat: number, lng: number, apiKey: string): string[]
         !envBackend.includes('localhost') &&
         !envBackend.includes('127.0.0.1')
           ? envBackend
-          : 'https://vazhikatti-06we.onrender.com';
+          : PRODUCTION_API_ORIGIN;
       urls.push(`${prodBackend}/api/places/reverse?${qs}`);
     }
   }
@@ -628,16 +639,20 @@ export async function geoapifyCalculateRoute(
     return routeCache.get(cacheKey)!;
   }
 
-  const apiKey = getGeoapifyApiKey();
+  const routeQuery = `waypoints=${encodeURIComponent(waypointsStr)}&mode=${geoapifyMode}`;
+  const native = isNativeApp();
+  const proxyUrl = `${native ? PRODUCTION_API_ORIGIN : ''}/api/routes?${routeQuery}`;
   try {
-    const url = `https://api.geoapify.com/v1/routing?waypoints=${encodeURIComponent(waypointsStr)}&mode=${geoapifyMode}&apiKey=${apiKey}`;
     let res: Response;
-    try {
-      res = await fetch(url);
-      if (!res.ok) throw new Error(`Direct status: ${res.status}`);
-    } catch {
-      // Backend proxy fallback
-      res = await fetch(`/api/routes?waypoints=${encodeURIComponent(waypointsStr)}&mode=${geoapifyMode}`);
+    if (native) {
+      res = await fetch(proxyUrl);
+    } else {
+      try {
+        res = await fetch(`https://api.geoapify.com/v1/routing?${routeQuery}&apiKey=${getGeoapifyApiKey()}`);
+        if (!res.ok) throw new Error(`Direct status: ${res.status}`);
+      } catch {
+        res = await fetch(proxyUrl);
+      }
     }
 
     if (!res.ok) {

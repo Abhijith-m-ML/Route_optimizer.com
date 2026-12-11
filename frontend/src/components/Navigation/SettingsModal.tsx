@@ -63,7 +63,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const { user, logout } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const { isInstalled, canInstall, isIOS, openInstallModal, promptInstall, hasUpdate, applyUpdate, appVersion } = usePWA();
+  const { isNative, isInstalled, canInstall, isIOS, openInstallModal, promptInstall, hasUpdate, applyUpdate, appVersion } = usePWA();
   const navigate = useNavigate();
 
   if (!isOpen) return null;
@@ -396,7 +396,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Section: Application & PWA Installation */}
-          <div className="space-y-2">
+          {!isNative && <div className="space-y-2">
             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block px-1">
               App & Installation
             </span>
@@ -559,7 +559,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </p>
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Section 4: Help and Support */}
           <div className="space-y-2">

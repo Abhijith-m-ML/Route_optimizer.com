@@ -38,7 +38,7 @@ import type { ToastMessage } from '../components/Toast';
 export const ProfilePage: React.FC = () => {
   const { user, logout, refreshUserProfile } = useAuth();
   const { isDark, toggleTheme } = useTheme();
-  const { isInstalled, canInstall, openInstallModal, promptInstall, appVersion, checkForUpdate } = usePWA();
+  const { isNative, isInstalled, canInstall, openInstallModal, promptInstall, appVersion, checkForUpdate } = usePWA();
   const navigate = useNavigate();
 
   const userId = user?.uid || user?.email || user?.displayName || 'guest';
@@ -613,7 +613,7 @@ export const ProfilePage: React.FC = () => {
                 </span>
               </button>
 
-              {!isInstalled && (
+              {!isNative && !isInstalled && (
                 <button
                   type="button"
                   onClick={() => {

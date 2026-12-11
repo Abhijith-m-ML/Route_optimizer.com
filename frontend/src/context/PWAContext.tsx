@@ -14,8 +14,10 @@ import {
   type AppVersionInfo,
 } from '../services/pwaService';
 import { trackPWAInstalled } from '../services/analyticsService';
+import { isNativeApp } from '../services/platform';
 
 export interface PWAContextType {
+  isNative: boolean;
   isInstalled: boolean;
   canInstall: boolean;
   isIOS: boolean;
@@ -49,8 +51,10 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isIOS = isIOSDevice();
   const isSafari = isIOSSafari();
   const isAndroid = isAndroidDevice();
+  const isNative = isNativeApp();
 
   useEffect(() => {
+    if (isNative) return;
     // 1. Initial check for standalone state
     const standalone = isRunningStandalone();
     setIsInstalled(standalone);
@@ -85,7 +89,7 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         clearTimeout(autoApplyTimerRef.current);
       }
     };
-  }, []);
+  }, [isNative]);
 
   // Automatically apply waiting update when no unsaved edits/operations are active
   useEffect(() => {
@@ -114,14 +118,15 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const openInstallModal = useCallback(() => {
-    setIsInstallModalOpen(true);
-  }, []);
+    if (!isNative) setIsInstallModalOpen(true);
+  }, [isNative]);
 
   const closeInstallModal = useCallback(() => {
     setIsInstallModalOpen(false);
   }, []);
 
   const promptInstall = useCallback(async () => {
+    if (isNative) return;
     if (canTriggerNativeInstall()) {
       const choice = await promptNativeInstall();
       if (choice?.outcome === 'accepted') {
@@ -134,24 +139,27 @@ export const PWAProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // If native prompt is unavailable (e.g. iOS or manual browser), open the visual guide modal
       setIsInstallModalOpen(true);
     }
-  }, [isAndroid]);
+  }, [isAndroid, isNative]);
 
   const handleApplyUpdate = useCallback(() => {
+    if (isNative) return;
     setIsUpdating(true);
     applyAppUpdate();
-  }, []);
+  }, [isNative]);
 
   const handleCheckForUpdate = useCallback(async (force = false) => {
+    if (isNative) return false;
     const found = await checkForAppUpdate(force);
     if (found) {
       setHasUpdate(true);
     }
     return found;
-  }, []);
+  }, [isNative]);
 
   return (
     <PWAContext.Provider
       value={{
+        isNative,
         isInstalled,
         canInstall,
         isIOS,

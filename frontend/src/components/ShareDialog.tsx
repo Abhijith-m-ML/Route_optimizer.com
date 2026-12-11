@@ -16,6 +16,8 @@ import type { SelectedStop, TravelMode, TripCollection } from '../types';
 import { createTripCollectionShare, revokeTripShare } from '../services/tripService';
 import { useAuth } from '../context/AuthContext';
 import { trackTripShared } from '../services/analyticsService';
+import { Share } from '@capacitor/share';
+import { isNativeApp } from '../services/platform';
 
 interface ShareDialogProps {
   isOpen: boolean;
@@ -48,7 +50,8 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
 
-  const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const nativeApp = isNativeApp();
+  const canNativeShare = nativeApp || (typeof navigator !== 'undefined' && typeof navigator.share === 'function');
 
   // Determine current active trip or all trips
   const currentTrip = selectedTargetId === 'ALL' ? null : trips.find((t) => t.id === selectedTargetId);
@@ -138,11 +141,16 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
     if (!shareUrl) return;
     if (canNativeShare) {
       try {
-        await navigator.share({
+        const shareOptions = {
           title: currentTrip?.name || tripTitle || 'Route Optimizer Trip',
           text: `Explore this travel route on Route Optimizer: ${currentTrip?.name || tripTitle}`,
           url: shareUrl,
-        });
+        };
+        if (nativeApp) {
+          await Share.share(shareOptions);
+        } else {
+          await navigator.share(shareOptions);
+        }
         trackTripShared('native_share');
       } catch (err: any) {
         if (err.name !== 'AbortError') {

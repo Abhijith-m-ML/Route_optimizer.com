@@ -13,6 +13,7 @@ import { DashboardPage } from './pages/DashboardPage';
 import { SearchPage } from './pages/SearchPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SharedTripPage } from './pages/SharedTripPage';
+import { isNativeApp } from './services/platform';
 
 export const App: React.FC = () => {
   // Support legacy hash links like #/s/Ab12Xy or #/dashboard
@@ -94,7 +95,7 @@ export const App: React.FC = () => {
           <Route path="/" element={<Navigate to="/dashboard" replace />} />
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>
-        <Analytics />
+        {!isNativeApp() && <Analytics />}
         </PWAProvider>
       </AuthProvider>
     </ThemeProvider>

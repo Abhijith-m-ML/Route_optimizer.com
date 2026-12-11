@@ -7,6 +7,12 @@ dist/
 */dist/
 dist-ssr/
 */dist-ssr/
+frontend/dist-android/
+
+# Native signing and service configuration
+*.jks
+*.keystore
+frontend/android/app/google-services.json
 
 # Environment and sensitive credential files
 .env

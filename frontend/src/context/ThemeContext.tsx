@@ -1,4 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { SystemBars, SystemBarsStyle } from '@capacitor/core';
+import { isNativeApp } from '../services/platform';
 
 export type AppTheme = 'light' | 'dark';
 
@@ -35,6 +37,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.classList.remove('dark');
       root.classList.add('light');
       root.style.colorScheme = 'light';
+    }
+
+    if (isNativeApp()) {
+      const style = theme === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light;
+      void SystemBars.setStyle({ style }).catch(() => {});
     }
 
     try {

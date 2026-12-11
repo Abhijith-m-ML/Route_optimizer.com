@@ -85,7 +85,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const { user, logout } = useAuth();
   const { toggleTheme, isDark } = useTheme();
-  const { isInstalled, openInstallModal } = usePWA();
+  const { isNative, isInstalled, openInstallModal } = usePWA();
   const navigate = useNavigate();
 
   // Close mobile drawer on Escape key press
@@ -416,7 +416,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </button>
                     )}
 
-                    {!isInstalled && (
+                    {!isNative && !isInstalled && (
                       <button
                         onClick={() => {
                           setShowProfileMenu(false);
@@ -671,7 +671,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               </span>
 
               {/* Install App (PWA) Button */}
-              {!isInstalled && (
+              {!isNative && !isInstalled && (
                 <button
                   type="button"
                   onClick={() => {

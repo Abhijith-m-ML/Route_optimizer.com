@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Vazhikatti</string>
+    <string name="title_activity_main">Vazhikatti</string>
+    <string name="package_name">com.vazhikatti.app</string>
+    <string name="custom_url_scheme">com.vazhikatti.app</string>
+</resources>

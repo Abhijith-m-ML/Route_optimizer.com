@@ -63,8 +63,12 @@ function vazhikattiPwaVersioningPlugin(meta: { appVersion: string; shortCommit: 
 const buildMeta = resolveBuildMetadata()
 
 // https://vite.dev/config/
-export default defineConfig({
-  base: './',
+export default defineConfig(({ mode }) => ({
+  base: mode === 'android' ? '/' : './',
+  envPrefix: mode === 'android' ? [] : 'VITE_',
+  build: {
+    outDir: mode === 'android' ? 'dist-android' : 'dist',
+  },
   define: {
     __APP_VERSION__: JSON.stringify(buildMeta.appVersion),
     __APP_COMMIT__: JSON.stringify(buildMeta.shortCommit),
@@ -73,7 +77,7 @@ export default defineConfig({
   plugins: [
     tailwindcss(),
     react(),
-    vazhikattiPwaVersioningPlugin(buildMeta),
+    ...(mode === 'android' ? [] : [vazhikattiPwaVersioningPlugin(buildMeta)]),
   ],
   server: {
     port: 5173,
@@ -84,4 +88,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

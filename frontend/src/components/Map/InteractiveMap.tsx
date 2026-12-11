@@ -1129,7 +1129,7 @@ export const InteractiveMap: React.FC<InteractiveMapProps> = ({
             </p>
 
             <div className="bg-slate-950 rounded-xl p-3 border border-slate-800 font-mono text-xs text-cyan-300 mb-5 overflow-x-auto select-all">
-              VITE_GEOAPIFY_API_KEY=37474d11d3de48b0a71f97304ab9cff1
+              VITE_GEOAPIFY_API_KEY=YOUR_GEOAPIFY_API_KEY
             </div>
 
             <div className="flex items-center gap-3">

@@ -5,6 +5,7 @@
  */
 
 import { trackPWAInstalled } from './analyticsService';
+import { isNativeApp } from './platform';
 
 export interface PWAInstallChoice {
   outcome: 'accepted' | 'dismissed';
@@ -17,7 +18,7 @@ let promptListeners: Set<() => void> = new Set();
 let isAppInstalled = false;
 
 // Initialize global event listeners immediately
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isNativeApp()) {
   // Check if early inline script already caught the beforeinstallprompt event
   if ((window as any).__vazhikattiDeferredPrompt) {
     deferredPrompt = (window as any).__vazhikattiDeferredPrompt;
