@@ -13,7 +13,6 @@ import {
   Plus,
   Check,
   LocateFixed,
-  RefreshCw,
   AlertCircle
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -95,6 +94,15 @@ export const SearchPage: React.FC = () => {
   const [locationStatus, setLocationStatus] = useState<LocationAccessStatus>('checking');
   const [locationStatusMsg, setLocationStatusMsg] = useState<string | null>(null);
   const [isLocatingCurrent, setIsLocatingCurrent] = useState<boolean>(false);
+  const [isLocationEnabled, setIsLocationEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(`vazhikatti_search_location_enabled_${userId}`);
+      return saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const isLocationEnabledRef = useRef<boolean>(isLocationEnabled);
   const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
   const [addToFileDestination, setAddToFileDestination] = useState<Destination | null>(null);
   const [recentlyAddedIds, setRecentlyAddedIds] = useState<Record<string, boolean>>({});
@@ -211,6 +219,14 @@ export const SearchPage: React.FC = () => {
     setSearchHistory(getSearchHistory(userId));
   }, [userId]);
 
+  // Sync location enabled preference per user
+  useEffect(() => {
+    isLocationEnabledRef.current = isLocationEnabled;
+    try {
+      localStorage.setItem(`vazhikatti_search_location_enabled_${userId}`, String(isLocationEnabled));
+    } catch {}
+  }, [isLocationEnabled, userId]);
+
   // Check geolocation support, permission state, and device GPS availability
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -219,10 +235,18 @@ export const SearchPage: React.FC = () => {
       return;
     }
 
+    if (!isLocationEnabled) {
+      setUserCoords(null);
+      setResolvedCurrentLoc(null);
+      setIsLocatingCurrent(false);
+      return;
+    }
+
     let permStatusObj: PermissionStatus | null = null;
     const resolveLocalityOnce = async (latitude: number, longitude: number) => {
       try {
         const rev = await geoapifyReverseGeocode(latitude, longitude);
+        if (!isLocationEnabledRef.current) return;
         setResolvedCurrentLoc({
           name:
             rev && !rev.isFallback && rev.name && rev.name !== 'Selected Location'
@@ -241,6 +265,7 @@ export const SearchPage: React.FC = () => {
           isFallback: Boolean(rev?.isFallback),
         });
       } catch {
+        if (!isLocationEnabledRef.current) return;
         setResolvedCurrentLoc({
           name: `GPS (${latitude.toFixed(4)}°, ${longitude.toFixed(4)}°)`,
           address: `${latitude.toFixed(5)}°, ${longitude.toFixed(5)}°`,
@@ -253,9 +278,14 @@ export const SearchPage: React.FC = () => {
     };
 
     const probePosition = () => {
+      if (!isLocationEnabledRef.current) return;
       setIsLocatingCurrent(true);
       navigator.geolocation.getCurrentPosition(
         (pos) => {
+          if (!isLocationEnabledRef.current) {
+            setIsLocatingCurrent(false);
+            return;
+          }
           const { latitude, longitude } = pos.coords;
           setUserCoords({ lat: latitude, lng: longitude });
           userCoordsTimestampRef.current = Date.now();
@@ -270,13 +300,13 @@ export const SearchPage: React.FC = () => {
           setResolvedCurrentLoc(null);
           if (err.code === 1) {
             setLocationStatus('denied');
-            setLocationStatusMsg('Allow location access in your browser or device settings, then tap Retry.');
+            setLocationStatusMsg('Allow location access in your settings. Open your browser site settings or device Location Settings, then toggle ON to retry.');
           } else if (err.code === 2) {
             setLocationStatus('unavailable');
-            setLocationStatusMsg('Location could not be determined. Check your device location settings and tap Retry.');
+            setLocationStatusMsg('Location could not be determined. Check your device location settings and toggle ON to retry.');
           } else if (err.code === 3) {
             setLocationStatus('timeout');
-            setLocationStatusMsg('Location request timed out. Tap Retry to try again.');
+            setLocationStatusMsg('Location request timed out. Toggle ON to try again.');
           } else {
             setLocationStatus('unavailable');
             setLocationStatusMsg('Location is currently unavailable.');
@@ -292,12 +322,13 @@ export const SearchPage: React.FC = () => {
         .then((perm) => {
           permStatusObj = perm;
           const applyPerm = () => {
+            if (!isLocationEnabledRef.current) return;
             if (perm.state === 'granted') {
               // Do not assume granted browser permission means device GPS is enabled
               probePosition();
             } else if (perm.state === 'denied') {
               setLocationStatus('denied');
-              setLocationStatusMsg('Location permission is blocked. Enable it in your browser or device settings, then tap Retry.');
+              setLocationStatusMsg('Allow location access in your settings. Open your browser site settings or device Location Settings, then toggle ON to retry.');
             } else {
               setLocationStatus('prompt');
               setLocationStatusMsg(null);
@@ -318,9 +349,9 @@ export const SearchPage: React.FC = () => {
         permStatusObj.onchange = null;
       }
     };
-  }, []);
+  }, [isLocationEnabled]);
 
-  // Derive geographic ranking bias from active collection stops, user location, or other trips
+  // Derive geographic ranking bias from active collection stops, user location (when enabled), or other trips
   const searchBiasCoords = useMemo(() => {
     if (selectedCollection?.stops?.length) {
       const firstStop = selectedCollection.stops[0];
@@ -328,7 +359,7 @@ export const SearchPage: React.FC = () => {
         return { lat: firstStop.coordinates.lat, lng: firstStop.coordinates.lng };
       }
     }
-    if (userCoords) return userCoords;
+    if (isLocationEnabled && userCoords) return userCoords;
     const allStops = trips.flatMap((t) => t.stops || []);
     if (allStops.length > 0) {
       const latest = allStops[0];
@@ -337,7 +368,7 @@ export const SearchPage: React.FC = () => {
       }
     }
     return null;
-  }, [selectedCollection, userCoords, trips]);
+  }, [selectedCollection, isLocationEnabled, userCoords, trips]);
 
   // Live debounced autocomplete execution with AbortController & stale-response guard
   const executeSearch = useCallback(async (query: string, recordToHistory = false) => {
@@ -610,9 +641,32 @@ export const SearchPage: React.FC = () => {
   const handleEnableOrRetryLocation = async (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (isLocatingCurrent) return;
+    setIsLocationEnabled(true);
+    isLocationEnabledRef.current = true;
     const { destination } = await resolveCurrentLocationDestination(true);
     if (destination) {
       showToast({ type: 'success', title: `Location enabled: ${destination.name}` });
+    } else {
+      setIsLocationEnabled(false);
+      isLocationEnabledRef.current = false;
+    }
+  };
+
+  const handleToggleLocation = async (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (isLocatingCurrent || locationStatus === 'unsupported') return;
+
+    const currentlyOn = isLocationEnabled && locationStatus === 'granted' && Boolean(userCoords);
+    if (currentlyOn) {
+      setIsLocationEnabled(false);
+      isLocationEnabledRef.current = false;
+      setUserCoords(null);
+      setResolvedCurrentLoc(null);
+      userCoordsTimestampRef.current = 0;
+      setLocationStatus('prompt');
+      setLocationStatusMsg(null);
+    } else {
+      await handleEnableOrRetryLocation(e);
     }
   };
 
@@ -874,39 +928,34 @@ export const SearchPage: React.FC = () => {
         {!isSearchFocused && !hasSearched && !selectedCollection && (
           <section aria-label="Location Permission">
             {(() => {
-              const isGrantedWithCoords = locationStatus === 'granted' && Boolean(userCoords);
+              const isLocationOn = isLocationEnabled && locationStatus === 'granted' && Boolean(userCoords);
               const isDenied = locationStatus === 'denied';
-              const isLocating = isLocatingCurrent || locationStatus === 'checking';
+              const isLocating = isLocatingCurrent || (isLocationEnabled && locationStatus === 'checking');
 
               return (
                 <div
                   data-testid="location-permission-card"
                   onClick={() => {
-                    if (!isGrantedWithCoords && !isLocating && locationStatus !== 'unsupported') {
-                      handleEnableOrRetryLocation();
+                    if (!isLocating && locationStatus !== 'unsupported') {
+                      handleToggleLocation();
                     }
                   }}
-                  role={!isGrantedWithCoords ? 'button' : undefined}
-                  tabIndex={!isGrantedWithCoords ? 0 : undefined}
+                  role="button"
+                  tabIndex={0}
                   onKeyDown={(e) => {
-                    if (
-                      !isGrantedWithCoords &&
-                      !isLocating &&
-                      locationStatus !== 'unsupported' &&
-                      (e.key === 'Enter' || e.key === ' ')
-                    ) {
+                    if (!isLocating && locationStatus !== 'unsupported' && (e.key === 'Enter' || e.key === ' ')) {
                       e.preventDefault();
-                      handleEnableOrRetryLocation();
+                      handleToggleLocation();
                     }
                   }}
                   className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl border transition-colors ${
-                    !isGrantedWithCoords && locationStatus !== 'unsupported' ? 'cursor-pointer' : ''
+                    locationStatus !== 'unsupported' ? 'cursor-pointer' : ''
                   } ${
                     isDenied
                       ? isDark
                         ? 'bg-amber-500/10 border-amber-500/30 text-slate-100'
                         : 'bg-amber-50 border-amber-200 text-slate-900'
-                      : isGrantedWithCoords
+                      : isLocationOn
                       ? isDark
                         ? 'bg-emerald-500/10 border-emerald-500/30 text-slate-100'
                         : 'bg-emerald-50/80 border-emerald-200 text-slate-900'
@@ -920,7 +969,7 @@ export const SearchPage: React.FC = () => {
                       className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 ${
                         isDenied
                           ? 'bg-amber-500/20 text-amber-500'
-                          : isGrantedWithCoords
+                          : isLocationOn
                           ? 'bg-emerald-500/20 text-emerald-500'
                           : 'bg-indigo-500/15 text-indigo-500'
                       }`}
@@ -937,7 +986,7 @@ export const SearchPage: React.FC = () => {
                       <p className="text-xs font-bold leading-snug truncate">
                         {isLocating
                           ? 'Locating...'
-                          : isGrantedWithCoords
+                          : isLocationOn
                           ? 'Location Enabled'
                           : isDenied
                           ? 'Location Access Required'
@@ -951,30 +1000,38 @@ export const SearchPage: React.FC = () => {
                       >
                         {isLocating
                           ? 'Checking your location access...'
-                          : isGrantedWithCoords
+                          : isLocationOn
                           ? 'Your location is available'
                           : isDenied
-                          ? 'Allow location access in your settings. Open your browser site settings or device Location Settings, then tap Retry.'
+                          ? 'Allow location access in your settings. Open your browser site settings or device Location Settings, then toggle ON to retry.'
                           : locationStatusMsg || 'Find places near you'}
                       </p>
                     </div>
                   </div>
 
-                  {!isLocating && !isGrantedWithCoords && (
-                    <button
-                      type="button"
-                      onClick={(e) => handleEnableOrRetryLocation(e)}
-                      data-testid={isDenied ? 'retry-location-btn' : 'enable-location-btn'}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold shadow-xs transition active:scale-95 flex-shrink-0 ${
-                        isDenied
-                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                          : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                  {/* Modern Sliding ON/OFF Toggle Switch */}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isLocationOn}
+                    aria-label={isLocationOn ? 'Disable location access' : 'Enable location access'}
+                    disabled={isLocating || locationStatus === 'unsupported'}
+                    onClick={(e) => handleToggleLocation(e)}
+                    data-testid="location-toggle-switch"
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-indigo-500/50 disabled:opacity-60 disabled:cursor-not-allowed ${
+                      isLocationOn
+                        ? 'bg-emerald-500'
+                        : isDark
+                        ? 'bg-slate-700'
+                        : 'bg-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition-transform duration-200 ease-in-out ${
+                        isLocationOn ? 'translate-x-5' : 'translate-x-0'
                       }`}
-                    >
-                      {isDenied ? <RefreshCw className="w-3 h-3" /> : <LocateFixed className="w-3 h-3" />}
-                      <span>{isDenied ? 'Retry' : 'Enable'}</span>
-                    </button>
-                  )}
+                    />
+                  </button>
                 </div>
               );
             })()}
@@ -998,7 +1055,7 @@ export const SearchPage: React.FC = () => {
             >
               {/* First Suggestion Row: Current Location */}
               {(() => {
-                const isGrantedWithCoords = locationStatus === 'granted' && Boolean(userCoords);
+                const isGrantedWithCoords = isLocationEnabled && locationStatus === 'granted' && Boolean(userCoords);
                 const isDenied = locationStatus === 'denied';
                 const currentLocCandidate: Destination | null =
                   isGrantedWithCoords && userCoords
